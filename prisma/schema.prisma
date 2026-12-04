@@ -1,0 +1,116 @@
+// Sikia data model — phase 0 (foundations).
+// Later phases add surveys, devices, responses, issues and so on (CLAUDE.md section 5).
+// Every tenant-owned table carries organizationId.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Plan {
+  FREE_PILOT
+  STARTER
+  GROWTH
+  BUSINESS
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum MemberRole {
+  ADMIN
+  MEMBER
+}
+
+model Organization {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  clerkOrgId      String             @unique
+  name            String
+  plan            Plan               @default(FREE_PILOT)
+  status          OrganizationStatus @default(ACTIVE)
+  freeTextEnabled Boolean            @default(false)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  members         OrganizationMember[]
+  locations       Location[]
+  memberLocations MemberLocation[]
+  auditLogs       AuditLog[]
+}
+
+// Mirror of Clerk organisation memberships, kept in sync by the Clerk webhook.
+// Clerk remains the source of truth for the role; this table lets services list
+// members (for assignment and location access) without calling Clerk.
+model OrganizationMember {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  clerkUserId    String
+  role           MemberRole   @default(MEMBER)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, clerkUserId])
+  @@index([clerkUserId])
+}
+
+model Location {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  name           String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  memberLocations MemberLocation[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+}
+
+model MemberLocation {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  clerkUserId    String
+  locationId     String   @db.Uuid
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, clerkUserId, locationId])
+  @@index([locationId])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  // Null only for operator actions that are not scoped to a tenant.
+  organizationId String?  @db.Uuid
+  actorType      String // "user" | "operator" | "system"
+  actorId        String
+  action         String
+  targetType     String
+  targetId       String
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+model ProcessedWebhook {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  source     String
+  eventId    String
+  receivedAt DateTime @default(now())
+
+  @@unique([source, eventId])
+}

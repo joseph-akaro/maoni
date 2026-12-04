@@ -1,0 +1,28 @@
+import "server-only";
+import { AppError } from "@/lib/errors";
+import type { Principal } from "@/lib/tenancy";
+import * as repo from "./repository";
+import type { OrganizationRecord } from "./types";
+
+// Maps a Clerk organisation to our tenant at the authentication boundary.
+export async function resolveTenant(clerkOrgId: string): Promise<OrganizationRecord> {
+  const organization = await repo.findByClerkOrgId(clerkOrgId);
+  if (!organization) {
+    // The Clerk webhook creates the organisation; it can lag a few seconds behind sign-up.
+    throw new AppError("ORGANIZATION_NOT_READY", "Your organisation is still being set up. Try again in a moment.");
+  }
+  if (organization.status === "SUSPENDED") {
+    throw new AppError("ORGANIZATION_SUSPENDED", "This organisation is suspended");
+  }
+  return organization;
+}
+
+export async function getCurrentOrganization(principal: Principal): Promise<OrganizationRecord> {
+  const organization = await repo.findById(principal.organizationId);
+  if (!organization) throw new AppError("NOT_FOUND", "Organisation not found");
+  return organization;
+}
+
+export function listMembers(principal: Principal) {
+  return repo.listMembers(principal.organizationId);
+}

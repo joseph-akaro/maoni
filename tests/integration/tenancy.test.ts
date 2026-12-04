@@ -1,0 +1,152 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PrismaClient } from "@/generated/prisma/client";
+import { AppError } from "@/lib/errors";
+import type { Principal } from "@/lib/tenancy";
+import * as audit from "@/modules/audit/service";
+import * as locations from "@/modules/locations/service";
+import * as organizations from "@/modules/organizations/service";
+import { createTestDb } from "../helpers/db";
+import { seedTenant, type Tenant } from "../helpers/fixtures";
+
+// Tenancy matrix (NFR-01, CLAUDE.md section 12): for every service operation,
+// organisation A must not read, change or delete organisation B's data.
+// Each later phase adds its services and endpoints to CROSS_TENANT_CASES.
+
+let db: PrismaClient;
+let close: () => Promise<void>;
+let A: Tenant;
+let B: Tenant;
+
+beforeAll(async () => {
+  ({ db, close } = await createTestDb());
+  A = await seedTenant(db, "a");
+  B = await seedTenant(db, "b");
+});
+
+afterAll(async () => {
+  await close();
+});
+
+async function expectAppError(promise: Promise<unknown>, code: AppError["code"]) {
+  await expect(promise).rejects.toSatisfy((e: unknown) => e instanceof AppError && e.code === code);
+}
+
+type CrossTenantCase = {
+  name: string;
+  // Runs as A's admin against B's resource ids; must fail or return nothing of B's.
+  attack: (attacker: Principal, victim: Tenant) => Promise<unknown>;
+  expect: { error: AppError["code"] } | { check: (result: unknown, victim: Tenant) => void };
+};
+
+const CROSS_TENANT_CASES: CrossTenantCase[] = [
+  {
+    name: "locations.listLocations returns none of B's locations",
+    attack: (p) => locations.listLocations(p),
+    expect: {
+      check: (result, victim) => {
+        const ids = (result as { id: string }[]).map((l) => l.id);
+        for (const id of victim.locationIds) expect(ids).not.toContain(id);
+      },
+    },
+  },
+  {
+    name: "locations.getLocation cannot read B's location",
+    attack: (p, v) => locations.getLocation(p, { locationId: v.locationIds[0] }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "locations.renameLocation cannot change B's location",
+    attack: (p, v) => locations.renameLocation(p, { locationId: v.locationIds[0], name: "pwned" }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "locations.deleteLocation cannot delete B's location",
+    attack: (p, v) => locations.deleteLocation(p, { locationId: v.locationIds[1] }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "organizations.getCurrentOrganization returns only A",
+    attack: (p) => organizations.getCurrentOrganization(p),
+    expect: { check: (result, victim) => expect((result as { id: string }).id).not.toBe(victim.organizationId) },
+  },
+  {
+    name: "organizations.listMembers returns none of B's members",
+    attack: (p) => organizations.listMembers(p),
+    expect: {
+      check: (result, victim) => {
+        const ids = (result as { clerkUserId: string }[]).map((m) => m.clerkUserId);
+        expect(ids).not.toContain(victim.admin.userId);
+        expect(ids).not.toContain(victim.member.userId);
+      },
+    },
+  },
+  {
+    name: "audit.listAuditLog returns none of B's entries",
+    attack: async (p, v) => {
+      await audit.record({
+        organizationId: v.organizationId,
+        actorType: "system",
+        actorId: "test",
+        action: audit.AUDIT_ACTIONS.TENANT_SUSPENDED,
+        targetType: "organization",
+        targetId: v.organizationId,
+      });
+      return audit.listAuditLog(p);
+    },
+    expect: {
+      check: (result, victim) => {
+        for (const entry of result as { targetId: string }[]) expect(entry.targetId).not.toBe(victim.organizationId);
+      },
+    },
+  },
+];
+
+describe("tenancy matrix: organisation A cannot touch organisation B", () => {
+  for (const testCase of CROSS_TENANT_CASES) {
+    it(testCase.name, async () => {
+      const run = testCase.attack(A.admin, B);
+      if ("error" in testCase.expect) {
+        await expectAppError(run, testCase.expect.error);
+      } else {
+        testCase.expect.check(await run, B);
+      }
+    });
+  }
+
+  it("B's data is unchanged after every attack", async () => {
+    const rows = await db.location.findMany({ where: { organizationId: B.organizationId }, orderBy: { name: "asc" } });
+    expect(rows.map((r) => r.name)).toEqual(["b Branch", "b Main"]);
+  });
+});
+
+describe("authorization within a tenant: admin versus member", () => {
+  it("a member sees only assigned locations", async () => {
+    const result = await locations.listLocations(A.member);
+    expect(result.map((l) => l.id)).toEqual([A.locationIds[0]]);
+  });
+
+  it("a member cannot read an unassigned location", async () => {
+    await expectAppError(locations.getLocation(A.member, { locationId: A.locationIds[1] }), "NOT_FOUND");
+  });
+
+  it("a member cannot create, rename or delete locations", async () => {
+    await expectAppError(locations.createLocation(A.member, { name: "New" }), "FORBIDDEN");
+    await expectAppError(locations.renameLocation(A.member, { locationId: A.locationIds[0], name: "X" }), "FORBIDDEN");
+    await expectAppError(locations.deleteLocation(A.member, { locationId: A.locationIds[0] }), "FORBIDDEN");
+  });
+
+  it("a member cannot read the audit log", async () => {
+    await expectAppError(audit.listAuditLog(A.member), "FORBIDDEN");
+  });
+
+  it("an admin can create a location in their own organisation", async () => {
+    const created = await locations.createLocation(A.admin, { name: "a Kiosk Corner" });
+    const row = await db.location.findUniqueOrThrow({ where: { id: created.id } });
+    expect(row.organizationId).toBe(A.organizationId);
+  });
+
+  it("invalid input is rejected before touching the database", async () => {
+    await expect(locations.getLocation(A.admin, { locationId: "not-a-uuid" })).rejects.toThrow();
+    await expect(locations.createLocation(A.admin, { name: "   " })).rejects.toThrow();
+  });
+});
