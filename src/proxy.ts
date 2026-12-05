@@ -4,11 +4,15 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 // health never require a Clerk session (NFR-03).
 const isDashboardRoute = createRouteMatcher(["/dashboard(.*)"]);
 
-export default clerkMiddleware(async (auth, request) => {
-  if (isDashboardRoute(request)) {
-    await auth.protect();
-  }
-});
+export default clerkMiddleware(
+  async (auth, request) => {
+    if (isDashboardRoute(request)) {
+      await auth.protect();
+    }
+  },
+  // Send signed-out visitors to our own pages, not Clerk's hosted Account Portal.
+  { signInUrl: "/sign-in", signUpUrl: "/sign-up" },
+);
 
 export const config = {
   matcher: [

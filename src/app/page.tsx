@@ -1,5 +1,6 @@
+import { Suspense } from "react";
 import Link from "next/link";
-import { Show } from "@clerk/nextjs";
+import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
 import { Wordmark } from "@/components/BrandMark";
 import { BRAND } from "@/lib/brand";
 
@@ -8,10 +9,17 @@ export default function HomePage() {
     <main>
       <header className="header">
         <Wordmark />
-        <nav>
-          <Show when="signed-out" fallback={<Link href="/dashboard">Dashboard</Link>}>
-            <Link href="/sign-in">Sign in</Link>
-          </Show>
+        <nav style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <Suspense>
+            <Show when="signed-out">
+              <SignInButton />
+              <SignUpButton />
+            </Show>
+            <Show when="signed-in">
+              <Link href="/dashboard">Dashboard</Link>
+              <UserButton />
+            </Show>
+          </Suspense>
         </nav>
       </header>
       <section className="container">

@@ -26,7 +26,11 @@ export async function POST(request: NextRequest): Promise<Response> {
     log.info("Clerk webhook handled", { eventType: event.type, outcome });
     return Response.json({ received: true, outcome });
   } catch (error) {
-    log.error("Clerk webhook failed", { eventType: event.type });
+    log.error("Clerk webhook failed", {
+      eventType: event.type,
+      eventId,
+      reason: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
     return jsonError(error);
   }
 }

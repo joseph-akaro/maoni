@@ -53,6 +53,18 @@ describe("Clerk webhook service", () => {
     expect(await db.organization.count({ where: { clerkOrgId: "org_race" } })).toBe(1);
   });
 
+  it("organisation and membership events arriving together both succeed and create one organisation", async () => {
+    // What Clerk does on sign-up: two different events for the same new org, back to back.
+    const results = await Promise.all([
+      handleClerkEvent("evt_pair_org", orgCreated("org_pair")),
+      handleClerkEvent("evt_pair_mem", membership("organizationMembership.created", "org_pair", "user_p", "org:admin")),
+    ]);
+    expect(results).toEqual(["processed", "processed"]);
+    const org = await db.organization.findUniqueOrThrow({ where: { clerkOrgId: "org_pair" }, include: { members: true } });
+    expect(org.members).toMatchObject([{ clerkUserId: "user_p", role: "ADMIN" }]);
+    expect(await db.auditLog.count({ where: { action: "organization.created" } })).toBe(1);
+  });
+
   it("a membership event that arrives first creates the organisation and member", async () => {
     await handleClerkEvent("evt_m1", membership("organizationMembership.created", "org_m", "user_1", "org:admin"));
     await handleClerkEvent("evt_o1", orgCreated("org_m"));
