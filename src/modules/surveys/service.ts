@@ -65,6 +65,8 @@ export async function publishSurvey(principal: Principal, input: unknown): Promi
   requireAdmin(principal);
   const { surveyId } = surveyIdSchema.parse(input);
   const orgId = principal.organizationId;
+  // Read before the transaction: every query inside it must use tx.
+  const { freeTextEnabled } = await getCurrentOrganization(principal);
   return transaction(async (tx) => {
     const survey = await requireSurvey(orgId, surveyId, tx);
     if (survey.status === "ARCHIVED") throw new AppError("CONFLICT", "Archived surveys cannot be published");
@@ -75,7 +77,9 @@ export async function publishSurvey(principal: Principal, input: unknown): Promi
     if (latest.questions.length === 0) {
       throw new AppError("VALIDATION_FAILED", "Add at least one question before publishing");
     }
-    await requireFreeTextAllowed(principal, latest.questions);
+    if (!freeTextEnabled && latest.questions.some((q) => q.type === "TEXT")) {
+      throw new AppError("VALIDATION_FAILED", "Free-text questions are turned off for this organisation");
+    }
     if (!(await repo.markPublished(orgId, latest.id, tx))) {
       throw new AppError("CONFLICT", "This version was already published");
     }
@@ -111,4 +115,13 @@ async function requireFreeTextAllowed(principal: Principal, questions: readonly 
   if (!organization.freeTextEnabled) {
     throw new AppError("VALIDATION_FAILED", "Free-text questions are turned off for this organisation");
   }
+}
+
+// Ingestion plane: the live version a device should show, or null if the survey
+// is archived or has never been published. organizationId comes from the device.
+export async function getLiveVersion(organizationId: string, surveyId: string) {
+  const survey = await repo.findById(organizationId, surveyId);
+  if (!survey || survey.status === "ARCHIVED") return null;
+  const version = await repo.findLatestPublishedVersion(organizationId, surveyId);
+  return version ? { survey, version } : null;
 }

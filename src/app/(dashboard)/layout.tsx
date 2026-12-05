@@ -13,6 +13,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           </Link>
           <Link href="/dashboard/locations">Locations</Link>
           <Link href="/dashboard/surveys">Surveys</Link>
+          <Link href="/dashboard/devices">Devices</Link>
           <Link href="/dashboard/settings">Settings</Link>
         </nav>
         <div style={{ display: "flex", gap: 16, alignItems: "center" }}>

@@ -3,6 +3,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as audit from "@/modules/audit/service";
+import * as devices from "@/modules/devices/service";
 import * as locations from "@/modules/locations/service";
 import * as organizations from "@/modules/organizations/service";
 import * as surveys from "@/modules/surveys/service";
@@ -17,11 +18,15 @@ let db: PrismaClient;
 let close: () => Promise<void>;
 let A: Tenant;
 let B: Tenant;
+let bDeviceId: string;
 
 beforeAll(async () => {
   ({ db, close } = await createTestDb());
   A = await seedTenant(db, "a");
   B = await seedTenant(db, "b");
+  bDeviceId = (
+    await devices.createDevice(B.admin, { name: "B tablet", locationId: B.locationIds[0], surveyId: B.surveyId })
+  ).deviceId;
 });
 
 afterAll(async () => {
@@ -143,6 +148,31 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     expect: { error: "NOT_FOUND" },
   },
   {
+    name: "devices.listDevices returns none of B's devices",
+    attack: (p) => devices.listDevices(p),
+    expect: { check: (result) => expect((result as { id: string }[]).map((d) => d.id)).not.toContain(bDeviceId) },
+  },
+  {
+    name: "devices.createDevice cannot use B's location",
+    attack: (p, v) => devices.createDevice(p, { name: "x", locationId: v.locationIds[0], surveyId: A.surveyId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "devices.createDevice cannot use B's survey",
+    attack: (p, v) => devices.createDevice(p, { name: "x", locationId: A.locationIds[0], surveyId: v.surveyId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "devices.newPairingCode cannot re-pair B's device",
+    attack: (p) => devices.newPairingCode(p, { deviceId: bDeviceId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "devices.revokeDevice cannot revoke B's device",
+    attack: (p) => devices.revokeDevice(p, { deviceId: bDeviceId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
     name: "audit.listAuditLog returns none of B's entries",
     attack: async (p, v) => {
       await audit.record({
@@ -185,6 +215,10 @@ describe("tenancy matrix: organisation A cannot touch organisation B", () => {
     expect(survey).toMatchObject({ name: "b Survey", status: "PUBLISHED" });
     expect(survey.versions).toHaveLength(1);
     expect(survey.versions[0]?.questions.map((q) => q.text)).toEqual(["How was your visit?"]);
+    const device = await db.device.findUniqueOrThrow({ where: { id: bDeviceId }, include: { sessions: true } });
+    expect(device.revokedAt).toBeNull();
+    expect(device.sessions).toHaveLength(1);
+    expect(device.sessions[0]?.revokedAt).toBeNull();
   });
 });
 

@@ -35,3 +35,14 @@ export async function setFreeTextEnabled(principal: Principal, input: unknown): 
   const { enabled } = z.object({ enabled: z.boolean() }).parse(input);
   await repo.setFreeTextEnabled(principal.organizationId, enabled);
 }
+
+// Ingestion plane: the organisation behind an authenticated device. A suspended
+// tenant's devices stop working (BR-19).
+export async function getActiveOrganization(organizationId: string): Promise<OrganizationRecord> {
+  const organization = await repo.findById(organizationId);
+  if (!organization) throw new AppError("DEVICE_UNAUTHORIZED", "Device is not paired");
+  if (organization.status === "SUSPENDED") {
+    throw new AppError("ORGANIZATION_SUSPENDED", "This organisation is suspended");
+  }
+  return organization;
+}

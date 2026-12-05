@@ -52,3 +52,7 @@ button.button { border: 0; cursor: pointer; font: inherit; }
 .options li { display: flex; gap: 6px; align-items: center; }
 .add-question { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.badge.warning { background: #fef3c7; color: #78350f; }
+.pairing { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px; margin-top: 8px; background: var(--tint); border-radius: 8px; }
+.pairing-code { font-size: 2rem; font-weight: 700; letter-spacing: 0.3em; color: var(--ink); }
+select.input { min-width: 160px; background: #fff; }
