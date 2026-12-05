@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
+import * as analytics from "@/modules/analytics/service";
 import * as audit from "@/modules/audit/service";
 import type { DevicePrincipal } from "@/modules/devices/types";
 import * as devices from "@/modules/devices/service";
@@ -37,6 +38,30 @@ beforeAll(async () => {
   const { token } = await kiosk.pairDevice({ code });
   aDevice = await kiosk.authenticateDevice(`Bearer ${token}`);
 });
+
+// Gives B one accepted, scored response dated today, so results have something to leak.
+async function seedVictimResponse(victim: Tenant) {
+  const question = await db.question.findFirstOrThrow({ where: { organizationId: victim.organizationId } });
+  await db.response.create({
+    data: {
+      organizationId: victim.organizationId,
+      surveyId: victim.surveyId,
+      surveyVersionId: question.versionId,
+      locationId: victim.locationIds[0] ?? "",
+      source: "KIOSK",
+      idempotencyKey: randomUUID(),
+      occurredAt: new Date(),
+      answers: { create: { organizationId: victim.organizationId, questionId: question.id, numberValue: 5 } },
+    },
+  });
+}
+
+const noResults = (result: unknown) => {
+  const r = result as analytics.Results;
+  expect(r.counts.accepted).toBe(0);
+  expect(r.csat.n).toBe(0);
+  expect(r.questions).toEqual([]);
+};
 
 // A response from A's kiosk that is valid except for the version and question it names.
 async function responseAgainst(organizationId: string, idempotencyKey = randomUUID()) {
@@ -228,6 +253,35 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
         expect(aResult.responseId).not.toBe(bResult.responseId);
       },
     },
+  },
+  {
+    name: "analytics.getResults shows none of B's responses",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const results = await analytics.getResults(p, {});
+      // Earlier cases gave A responses of its own; those, and only those, may show.
+      const own = await db.response.count({ where: { organizationId: p.organizationId, status: "ACCEPTED", overQuota: false } });
+      const victimQuestionIds = (await db.question.findMany({ where: { organizationId: v.organizationId }, select: { id: true } })).map((q) => q.id);
+      return { results, own, victimQuestionIds };
+    },
+    expect: {
+      check: (result) => {
+        const { results, own, victimQuestionIds } = result as { results: analytics.Results; own: number; victimQuestionIds: string[] };
+        expect(results.counts.accepted).toBe(own);
+        for (const q of results.questions) expect(victimQuestionIds).not.toContain(q.id);
+      },
+    },
+  },
+  {
+    name: "analytics.getResults filtered to B's location or survey returns nothing",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      return Promise.all([
+        analytics.getResults(p, { locationId: v.locationIds[0] }),
+        analytics.getResults(p, { surveyId: v.surveyId }),
+      ]);
+    },
+    expect: { check: (result) => (result as unknown[]).forEach(noResults) },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",

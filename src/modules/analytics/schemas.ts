@@ -1,0 +1,19 @@
+import { z } from "zod";
+
+const isoDate = z.iso.date();
+
+// Dashboard filters, from the URL (BR-10). Dates are calendar days in the
+// reporting time zone; "to" is inclusive.
+export const resultsFilterSchema = z
+  .object({
+    surveyId: z.uuid().optional(),
+    locationId: z.uuid().optional(),
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+  })
+  .refine((f) => !f.from || !f.to || f.from <= f.to, { message: "The start date must be before the end date" });
+
+export type ResultsFilterInput = z.infer<typeof resultsFilterSchema>;
+
+export const MAX_RANGE_DAYS = 366;
+export const DEFAULT_RANGE_DAYS = 30;

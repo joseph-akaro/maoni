@@ -1,8 +1,11 @@
 import Link from "next/link";
+import { getResults } from "@/modules/analytics/service";
+import { listDevices } from "@/modules/devices/service";
 import { getCurrentOrganization } from "@/modules/organizations/service";
 import { listLocations } from "@/modules/locations/service";
 import { listSurveys } from "@/modules/surveys/service";
 import { loadPrincipal } from "./_lib/principal";
+import { formatNps, formatPercent, StatTile } from "./results/charts";
 
 export const dynamic = "force-dynamic";
 
@@ -11,12 +14,18 @@ export default async function DashboardPage() {
   if ("blocked" in loaded) return loaded.blocked;
   const { principal } = loaded;
 
-  const [organization, locations, surveys] = await Promise.all([
+  const isAdmin = principal.role === "ADMIN";
+  const [organization, locations, surveys, results, devices] = await Promise.all([
     getCurrentOrganization(principal),
     listLocations(principal),
     listSurveys(principal),
+    getResults(principal, {}),
+    isAdmin ? listDevices(principal) : Promise.resolve([]),
   ]);
   const live = surveys.filter((s) => s.status === "PUBLISHED").length;
+  // Devices that need a look (CLAUDE.md section 8): silent, or holding unsent responses.
+  const silent = devices.filter((d) => d.health === "silent").length;
+  const backlogged = devices.filter((d) => d.status === "paired" && d.queueDepth > 0).length;
 
   return (
     <>
@@ -44,6 +53,42 @@ export default async function DashboardPage() {
           </p>
         )}
       </div>
+
+      {isAdmin && silent + backlogged > 0 ? (
+        <div className="card">
+          <p>
+            <span className="badge warning">Check devices</span>{" "}
+            {silent > 0 ? `${silent} silent for over 30 minutes` : ""}
+            {silent > 0 && backlogged > 0 ? " · " : ""}
+            {backlogged > 0 ? `${backlogged} with responses waiting to send` : ""} ·{" "}
+            <Link href="/dashboard/devices">see devices</Link>
+          </p>
+        </div>
+      ) : null}
+
+      <h2 className="section-title">Last 30 days</h2>
+      <div className="stats">
+        <StatTile label="Responses" value={String(results.counts.accepted)} n={results.counts.accepted} unit="respondents" />
+        <StatTile
+          label="CSAT"
+          value={formatPercent(results.csat.value)}
+          n={results.csat.n}
+          unit="answers"
+          smallSample={results.csat.smallSample}
+          minSample={results.minSample}
+        />
+        <StatTile
+          label="NPS"
+          value={formatNps(results.nps.value)}
+          n={results.nps.n}
+          unit="answers"
+          smallSample={results.nps.smallSample}
+          minSample={results.minSample}
+        />
+      </div>
+      <p>
+        <Link href="/dashboard/results">See all results</Link>
+      </p>
     </>
   );
 }

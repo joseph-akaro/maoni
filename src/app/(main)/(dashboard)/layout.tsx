@@ -11,6 +11,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           <Link href="/dashboard" aria-label="Overview">
             <Wordmark />
           </Link>
+          <Link href="/dashboard/results">Results</Link>
           <Link href="/dashboard/locations">Locations</Link>
           <Link href="/dashboard/surveys">Surveys</Link>
           <Link href="/dashboard/devices">Devices</Link>
