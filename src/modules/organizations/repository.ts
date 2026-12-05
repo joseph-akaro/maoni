@@ -24,21 +24,23 @@ export async function upsertFromClerk(
   input: { clerkOrgId: string; name: string },
   db: Db = getDb(),
 ): Promise<{ organization: OrganizationRecord; created: boolean }> {
-  const existing = await findByClerkOrgId(input.clerkOrgId, db);
-  if (existing) {
-    const organization = await db.organization.update({
-      where: { id: existing.id },
-      data: { name: input.name },
-      select: orgSelect,
-    });
-    return { organization, created: false };
-  }
-  // The unique index on clerkOrgId guarantees one organisation even under a race.
-  const organization = await db.organization.create({
-    data: { clerkOrgId: input.clerkOrgId, name: input.name },
-    select: orgSelect,
+  // INSERT ... ON CONFLICT DO NOTHING: when two webhooks for the same org arrive
+  // together (Clerk sends organization.created and organizationMembership.created
+  // back to back), the second insert waits on the unique index and then skips,
+  // instead of failing with a unique violation.
+  const inserted = await db.organization.createMany({
+    data: [{ clerkOrgId: input.clerkOrgId, name: input.name }],
+    skipDuplicates: true,
   });
-  return { organization, created: true };
+  const created = inserted.count === 1;
+  const organization = created
+    ? await db.organization.findUniqueOrThrow({ where: { clerkOrgId: input.clerkOrgId }, select: orgSelect })
+    : await db.organization.update({
+        where: { clerkOrgId: input.clerkOrgId },
+        data: { name: input.name },
+        select: orgSelect,
+      });
+  return { organization, created };
 }
 
 export function setStatus(

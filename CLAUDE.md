@@ -191,7 +191,7 @@ Validate every variable with Zod at startup and fail fast. Commit `.env.example`
 | Variable | Purpose |
 |---|---|
 | DATABASE_URL | Pooled Neon connection (runtime) |
-| DIRECT_URL | Direct Neon connection (migrations only) |
+| DATABASE_URL_UNPOOLED | Direct Neon connection (migrations only); name written by `neon env pull` |
 | NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY | Clerk keys |
 | CLERK_WEBHOOK_SECRET | Verifies Clerk webhook signatures |
 | DEVICE_TOKEN_HMAC_KEY | 32 random bytes, base64 |
