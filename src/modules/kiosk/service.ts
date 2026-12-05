@@ -16,7 +16,7 @@ import type { DevicePrincipal } from "@/modules/devices/types";
 import { getActiveOrganization } from "@/modules/organizations/service";
 import { getLiveVersion } from "@/modules/surveys/service";
 import type { QuestionType } from "@/modules/surveys/types";
-import { pairRequestSchema } from "./schemas";
+import { heartbeatInputSchema, pairRequestSchema } from "./schemas";
 
 // The kiosk side of the ingestion plane (CLAUDE.md section 6). Never uses Clerk:
 // a device proves itself with the token it got from pairing, and everything it
@@ -112,4 +112,12 @@ export async function getKioskSurvey(device: DevicePrincipal): Promise<{ body: K
     branding,
   };
   return { body, etag: `"${sha256(JSON.stringify(body)).slice(0, 32)}"` };
+}
+
+// Last seen, unsynced queue size and app version, for the Devices page (BR-12).
+// Infrequent by design: the kiosk sends one every few minutes and after submits.
+export async function recordHeartbeat(device: DevicePrincipal, input: unknown, now = new Date()): Promise<{ serverTime: string }> {
+  const { queueDepth, appVersion } = heartbeatInputSchema.parse(input);
+  await devices.recordHeartbeat(device.organizationId, device.deviceId, { lastSeenAt: now, queueDepth, appVersion });
+  return { serverTime: now.toISOString() };
 }

@@ -115,3 +115,12 @@ export function findForKiosk(organizationId: string, deviceId: string, db: Db = 
     select: { id: true, name: true, location: { select: { name: true } } },
   });
 }
+
+export async function recordHeartbeat(
+  organizationId: string,
+  deviceId: string,
+  input: { lastSeenAt: Date; queueDepth: number; appVersion?: string },
+  db: Db = getDb(),
+) {
+  await db.device.updateMany({ where: { organizationId, id: deviceId, revokedAt: null }, data: input });
+}

@@ -15,3 +15,12 @@ export function jsonError(error: unknown): Response {
   log.error("Unhandled API error", { error: error instanceof Error ? error.message : String(error) });
   return Response.json(errorBody("INTERNAL", "Something went wrong"), { status: 500 });
 }
+
+// Parses a JSON request body; anything else is a 422 with the standard error shape.
+export async function readJson(request: Request): Promise<unknown> {
+  try {
+    return (await request.json()) as unknown;
+  } catch {
+    throw new AppError("VALIDATION_FAILED", "Request body must be JSON");
+  }
+}

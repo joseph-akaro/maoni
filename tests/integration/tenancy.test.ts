@@ -1,11 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as audit from "@/modules/audit/service";
+import type { DevicePrincipal } from "@/modules/devices/types";
 import * as devices from "@/modules/devices/service";
+import * as kiosk from "@/modules/kiosk/service";
 import * as locations from "@/modules/locations/service";
 import * as organizations from "@/modules/organizations/service";
+import * as responses from "@/modules/responses/service";
 import * as surveys from "@/modules/surveys/service";
 import { createTestDb } from "../helpers/db";
 import { seedTenant, type Tenant } from "../helpers/fixtures";
@@ -19,6 +23,8 @@ let close: () => Promise<void>;
 let A: Tenant;
 let B: Tenant;
 let bDeviceId: string;
+// A paired kiosk of organisation A, for the ingestion-plane cases.
+let aDevice: DevicePrincipal;
 
 beforeAll(async () => {
   ({ db, close } = await createTestDb());
@@ -27,7 +33,21 @@ beforeAll(async () => {
   bDeviceId = (
     await devices.createDevice(B.admin, { name: "B tablet", locationId: B.locationIds[0], surveyId: B.surveyId })
   ).deviceId;
+  const { code } = await devices.createDevice(A.admin, { name: "A tablet", locationId: A.locationIds[0], surveyId: A.surveyId });
+  const { token } = await kiosk.pairDevice({ code });
+  aDevice = await kiosk.authenticateDevice(`Bearer ${token}`);
 });
+
+// A response from A's kiosk that is valid except for the version and question it names.
+async function responseAgainst(organizationId: string, idempotencyKey = randomUUID()) {
+  const question = await db.question.findFirstOrThrow({ where: { organizationId } });
+  return {
+    idempotencyKey,
+    surveyVersionId: question.versionId,
+    occurredAt: new Date().toISOString(),
+    answers: [{ questionId: question.id, value: 4 }],
+  };
+}
 
 afterAll(async () => {
   await close();
@@ -171,6 +191,43 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     name: "devices.revokeDevice cannot revoke B's device",
     attack: (p) => devices.revokeDevice(p, { deviceId: bDeviceId }),
     expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "responses.submitKioskResponse: A's kiosk cannot answer B's survey version",
+    attack: async (_p, v) => responses.submitKioskResponse(aDevice, await responseAgainst(v.organizationId)),
+    expect: { error: "VALIDATION_FAILED" },
+  },
+  {
+    name: "responses.submitKioskResponse: A's kiosk cannot answer B's question inside A's own version",
+    attack: async (_p, v) => {
+      const own = await responseAgainst(A.organizationId);
+      const theirs = await responseAgainst(v.organizationId);
+      return responses.submitKioskResponse(aDevice, { ...own, answers: [...own.answers, ...theirs.answers] });
+    },
+    expect: { error: "VALIDATION_FAILED" },
+  },
+  {
+    name: "responses.submitKioskBatch: B's survey version is rejected item by item",
+    attack: async (_p, v) => responses.submitKioskBatch(aDevice, { responses: [await responseAgainst(v.organizationId)] }),
+    expect: { check: (result) => expect((result as { result: string }[])[0]?.result).toBe("rejected") },
+  },
+  {
+    name: "responses.submitKioskResponse: B's idempotency key neither blocks A nor reveals B's response",
+    attack: async (_p, v) => {
+      const key = randomUUID();
+      const { code } = await devices.createDevice(v.admin, { name: "B kiosk 2", locationId: v.locationIds[0], surveyId: v.surveyId });
+      const bDevice = await kiosk.authenticateDevice(`Bearer ${(await kiosk.pairDevice({ code })).token}`);
+      const bResult = await responses.submitKioskResponse(bDevice, await responseAgainst(v.organizationId, key));
+      const aResult = await responses.submitKioskResponse(aDevice, await responseAgainst(A.organizationId, key));
+      return { aResult, bResult };
+    },
+    expect: {
+      check: (result) => {
+        const { aResult, bResult } = result as { aResult: responses.SubmitResult; bResult: responses.SubmitResult };
+        expect(aResult.result).toBe("created");
+        expect(aResult.responseId).not.toBe(bResult.responseId);
+      },
+    },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",
