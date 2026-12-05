@@ -109,23 +109,28 @@ export async function replaceDraftQuestions(
   });
   if (!draft) return false;
   await db.question.deleteMany({ where: { organizationId, versionId } });
-  for (const [position, q] of questions.entries()) {
-    await db.question.create({
-      data: {
-        organizationId,
-        versionId,
-        position,
-        type: q.type,
-        text: q.text,
-        required: q.type === "TEXT" ? false : q.required,
-        maxLength: q.type === "TEXT" ? q.maxLength : null,
-        options:
-          q.type === "SINGLE_CHOICE" || q.type === "MULTIPLE_CHOICE"
-            ? { create: q.options.map((label, i) => ({ organizationId, position: i, label })) }
-            : undefined,
-      },
-    });
-  }
+  if (questions.length === 0) return true;
+  // Two bulk inserts regardless of survey size: questions, then all their options.
+  const created = await db.question.createManyAndReturn({
+    data: questions.map((q, position) => ({
+      organizationId,
+      versionId,
+      position,
+      type: q.type,
+      text: q.text,
+      required: q.type === "TEXT" ? false : q.required,
+      maxLength: q.type === "TEXT" ? q.maxLength : null,
+    })),
+    select: { id: true, position: true },
+  });
+  const idByPosition = new Map(created.map((q) => [q.position, q.id]));
+  const options = questions.flatMap((q, position) => {
+    if (q.type !== "SINGLE_CHOICE" && q.type !== "MULTIPLE_CHOICE") return [];
+    const questionId = idByPosition.get(position);
+    if (!questionId) throw new Error(`Question at position ${position} was not created`);
+    return q.options.map((label, i) => ({ organizationId, questionId, position: i, label }));
+  });
+  if (options.length > 0) await db.questionOption.createMany({ data: options });
   return true;
 }
 

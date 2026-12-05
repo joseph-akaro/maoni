@@ -1,27 +1,22 @@
-import { requirePrincipal } from "@/lib/auth";
-import { AppError } from "@/lib/errors";
+import Link from "next/link";
 import { getCurrentOrganization } from "@/modules/organizations/service";
 import { listLocations } from "@/modules/locations/service";
+import { listSurveys } from "@/modules/surveys/service";
+import { loadPrincipal } from "./_lib/principal";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  let principal;
-  try {
-    principal = await requirePrincipal();
-  } catch (error) {
-    if (error instanceof AppError) {
-      return (
-        <div className="card">
-          <h2>{error.code === "NO_ORGANIZATION" ? "Create your organisation" : "Almost there"}</h2>
-          <p className="muted">{error.message}</p>
-        </div>
-      );
-    }
-    throw error;
-  }
+  const loaded = await loadPrincipal();
+  if ("blocked" in loaded) return loaded.blocked;
+  const { principal } = loaded;
 
-  const [organization, locations] = await Promise.all([getCurrentOrganization(principal), listLocations(principal)]);
+  const [organization, locations, surveys] = await Promise.all([
+    getCurrentOrganization(principal),
+    listLocations(principal),
+    listSurveys(principal),
+  ]);
+  const live = surveys.filter((s) => s.status === "PUBLISHED").length;
 
   return (
     <>
@@ -32,10 +27,22 @@ export default async function DashboardPage() {
           <strong>{principal.role.toLowerCase()}</strong>
         </p>
         <p className="muted">
-          {locations.length === 0
-            ? "No locations yet. Location setup arrives in the next build phase."
-            : `${locations.length} location(s) visible to you.`}
+          <Link href="/dashboard/locations">
+            {locations.length} location{locations.length === 1 ? "" : "s"}
+          </Link>{" "}
+          · <Link href="/dashboard/surveys">{surveys.length} survey{surveys.length === 1 ? "" : "s"}</Link> ({live} live)
         </p>
+        {principal.role === "ADMIN" && (locations.length === 0 || live === 0) && (
+          <p>
+            Next step:{" "}
+            {locations.length === 0 ? (
+              <Link href="/dashboard/locations">add your first location</Link>
+            ) : (
+              <Link href="/dashboard/surveys">build and publish a survey</Link>
+            )}
+            .
+          </p>
+        )}
       </div>
     </>
   );

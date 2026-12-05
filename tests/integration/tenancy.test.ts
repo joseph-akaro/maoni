@@ -82,6 +82,34 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     },
   },
   {
+    name: "locations.listMemberAccess returns none of B's members",
+    attack: (p) => locations.listMemberAccess(p),
+    expect: {
+      check: (result, victim) => {
+        const ids = (result as { clerkUserId: string }[]).map((m) => m.clerkUserId);
+        expect(ids).not.toContain(victim.member.userId);
+      },
+    },
+  },
+  {
+    name: "locations.setMemberLocations cannot change B's member",
+    attack: (p, v) => locations.setMemberLocations(p, { clerkUserId: v.member.userId, locationIds: [] }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "locations.setMemberLocations cannot give A's member B's location",
+    attack: (p, v) => locations.setMemberLocations(p, { clerkUserId: A.member.userId, locationIds: [v.locationIds[1]] }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "organizations.setFreeTextEnabled changes only A",
+    attack: async (p, v) => {
+      await organizations.setFreeTextEnabled(p, { enabled: false });
+      return db.organization.findUniqueOrThrow({ where: { id: v.organizationId } });
+    },
+    expect: { check: (result) => expect((result as { freeTextEnabled: boolean }).freeTextEnabled).toBe(false) },
+  },
+  {
     name: "surveys.listSurveys returns none of B's surveys",
     attack: (p) => surveys.listSurveys(p),
     expect: {
@@ -182,6 +210,30 @@ describe("authorization within a tenant: admin versus member", () => {
     await expectAppError(surveys.saveDraft(A.member, { surveyId: A.surveyId, questions: [] }), "FORBIDDEN");
     await expectAppError(surveys.publishSurvey(A.member, { surveyId: A.surveyId }), "FORBIDDEN");
     await expectAppError(surveys.archiveSurvey(A.member, { surveyId: A.surveyId }), "FORBIDDEN");
+  });
+
+  it("an admin assigns a member to locations; the member's access follows", async () => {
+    await locations.setMemberLocations(A.admin, { clerkUserId: A.member.userId, locationIds: A.locationIds });
+    const access = await locations.listMemberAccess(A.admin);
+    expect(access.find((m) => m.clerkUserId === A.member.userId)?.locationIds.sort()).toEqual([...A.locationIds].sort());
+    await locations.setMemberLocations(A.admin, { clerkUserId: A.member.userId, locationIds: [A.locationIds[0]] });
+    const after = await locations.listMemberAccess(A.admin);
+    expect(after.find((m) => m.clerkUserId === A.member.userId)?.locationIds).toEqual([A.locationIds[0]]);
+  });
+
+  it("members cannot manage location access or settings; admins need no assignment", async () => {
+    await expectAppError(locations.listMemberAccess(A.member), "FORBIDDEN");
+    await expectAppError(locations.setMemberLocations(A.member, { clerkUserId: A.member.userId, locationIds: [] }), "FORBIDDEN");
+    await expectAppError(organizations.setFreeTextEnabled(A.member, { enabled: true }), "FORBIDDEN");
+    await expectAppError(locations.setMemberLocations(A.admin, { clerkUserId: A.admin.userId, locationIds: [] }), "CONFLICT");
+  });
+
+  it("a location with collected data cannot be deleted", async () => {
+    const loc = await locations.createLocation(A.admin, { name: "a With Device" });
+    await db.device.create({
+      data: { organizationId: A.organizationId, locationId: loc.id, surveyId: A.surveyId, name: "Tablet" },
+    });
+    await expectAppError(locations.deleteLocation(A.admin, { locationId: loc.id }), "CONFLICT");
   });
 
   it("a member cannot read the audit log", async () => {

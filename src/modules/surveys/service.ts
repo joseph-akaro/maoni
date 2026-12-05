@@ -49,15 +49,16 @@ export async function saveDraft(principal: Principal, input: unknown): Promise<V
   const { surveyId, questions } = saveDraftSchema.parse(input);
   await requireFreeTextAllowed(principal, questions);
   const orgId = principal.organizationId;
-  return transaction(async (tx) => {
+  await transaction(async (tx) => {
     const survey = await requireSurvey(orgId, surveyId, tx);
     if (survey.status === "ARCHIVED") throw new AppError("CONFLICT", "Archived surveys cannot be edited");
     const draft = await openDraft(orgId, surveyId, tx);
     await repo.replaceDraftQuestions(orgId, draft.id, questions, tx);
-    const saved = await repo.findLatestVersion(orgId, surveyId, tx);
-    if (!saved) throw new AppError("INTERNAL", "Draft disappeared");
-    return saved;
   });
+  // Read back after commit, outside the transaction, to keep it short.
+  const saved = await repo.findLatestVersion(orgId, surveyId);
+  if (!saved) throw new AppError("INTERNAL", "Draft disappeared");
+  return saved;
 }
 
 export async function publishSurvey(principal: Principal, input: unknown): Promise<{ versionNumber: number }> {

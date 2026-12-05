@@ -73,3 +73,33 @@ export async function assignMember(
     update: {},
   });
 }
+
+export function listAssignments(
+  organizationId: string,
+  db: Db = getDb(),
+): Promise<{ clerkUserId: string; locationId: string }[]> {
+  return db.memberLocation.findMany({ where: { organizationId }, select: { clerkUserId: true, locationId: true } });
+}
+
+export async function replaceMemberLocations(
+  organizationId: string,
+  clerkUserId: string,
+  locationIds: readonly string[],
+  db: Db = getDb(),
+): Promise<void> {
+  await db.memberLocation.deleteMany({ where: { organizationId, clerkUserId } });
+  if (locationIds.length > 0) {
+    await db.memberLocation.createMany({
+      data: locationIds.map((locationId) => ({ organizationId, clerkUserId, locationId })),
+    });
+  }
+}
+
+// Collected data hangs off a location; deleting it would cascade into responses.
+export async function hasCollectedData(organizationId: string, locationId: string, db: Db = getDb()): Promise<boolean> {
+  const [devices, responses] = await Promise.all([
+    db.device.count({ where: { organizationId, locationId } }),
+    db.response.count({ where: { organizationId, locationId }, take: 1 }),
+  ]);
+  return devices + responses > 0;
+}

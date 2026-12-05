@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
 import { OrganizationSwitcher, UserButton } from "@clerk/nextjs";
 import { Wordmark } from "@/components/BrandMark";
 
@@ -6,7 +7,14 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <>
       <header className="header">
-        <Wordmark />
+        <nav className="nav">
+          <Link href="/dashboard" aria-label="Overview">
+            <Wordmark />
+          </Link>
+          <Link href="/dashboard/locations">Locations</Link>
+          <Link href="/dashboard/surveys">Surveys</Link>
+          <Link href="/dashboard/settings">Settings</Link>
+        </nav>
         <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
           <OrganizationSwitcher hidePersonal afterCreateOrganizationUrl="/dashboard" afterSelectOrganizationUrl="/dashboard" />
           <UserButton />
