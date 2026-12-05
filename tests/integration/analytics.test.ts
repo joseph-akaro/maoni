@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PrismaClient } from "@/generated/prisma/client";
+import { AppError } from "@/lib/errors";
+import { getResults } from "@/modules/analytics/service";
+import * as surveys from "@/modules/surveys/service";
+import { createTestDb } from "../helpers/db";
+import { seedTenant, type Tenant } from "../helpers/fixtures";
+
+// Dashboard figures (BR-10, BR-34) against hand-calculated examples, with
+// member location scope (BR-02) and held-aside/over-quota exclusion (BR-13, BR-18).
+// Days are in Africa/Nairobi (UTC+3).
+
+let db: PrismaClient;
+let close: () => Promise<void>;
+let T: Tenant;
+let smileyQuestionId: string;
+let smileyVersionId: string;
+let npsSurvey: { id: string; versionId: string; npsId: string; choiceId: string; optionIds: string[] };
+
+const DAY = "2026-12-02";
+const NOW = new Date("2026-12-05T09:00:00Z");
+const range = { from: "2026-12-01", to: "2026-12-04" };
+
+async function addResponse(opts: {
+  surveyId: string;
+  versionId: string;
+  locationId: string;
+  occurredAt: string;
+  answers: { questionId: string; numberValue?: number; optionIds?: string[] }[];
+  status?: "ACCEPTED" | "SUSPECT";
+  overQuota?: boolean;
+}) {
+  const at = new Date(opts.occurredAt);
+  await db.response.create({
+    data: {
+      organizationId: T.organizationId,
+      surveyId: opts.surveyId,
+      surveyVersionId: opts.versionId,
+      locationId: opts.locationId,
+      source: "KIOSK",
+      status: opts.status ?? "ACCEPTED",
+      overQuota: opts.overQuota ?? false,
+      idempotencyKey: randomUUID(),
+      occurredAt: at,
+      receivedAt: at,
+      answers: {
+        create: opts.answers.map((a) => ({
+          organizationId: T.organizationId,
+          questionId: a.questionId,
+          numberValue: a.numberValue ?? null,
+          optionIds: a.optionIds ?? [],
+        })),
+      },
+    },
+  });
+}
+
+beforeAll(async () => {
+  ({ db, close } = await createTestDb());
+  T = await seedTenant(db, "an");
+  const q = await db.question.findFirstOrThrow({ where: { organizationId: T.organizationId } });
+  smileyQuestionId = q.id;
+  smileyVersionId = q.versionId;
+  const [locA, locB] = T.locationIds as [string, string];
+
+  // Smileys: location A scores 5, 4, 4, 3, 1; location B scores 5, 2. All on 2 Dec (local).
+  const smiley = (locationId: string, score: number, occurredAt = `${DAY}T08:00:00Z`) =>
+    addResponse({ surveyId: T.surveyId, versionId: smileyVersionId, locationId, occurredAt, answers: [{ questionId: smileyQuestionId, numberValue: score }] });
+  for (const s of [5, 4, 4, 3, 1]) await smiley(locA, s);
+  for (const s of [5, 2]) await smiley(locB, s);
+  // Not scored: one held aside as suspect, one over quota.
+  await addResponse({ surveyId: T.surveyId, versionId: smileyVersionId, locationId: locA, occurredAt: `${DAY}T09:00:00Z`, status: "SUSPECT", answers: [{ questionId: smileyQuestionId, numberValue: 5 }] });
+  await addResponse({ surveyId: T.surveyId, versionId: smileyVersionId, locationId: locA, occurredAt: `${DAY}T09:00:00Z`, overQuota: true, answers: [{ questionId: smileyQuestionId, numberValue: 5 }] });
+  // 22:30 UTC on 30 Nov is 01:30 on 1 Dec in Nairobi: inside the range. 20:30 UTC on 30 Nov is 23:30 local: outside.
+  await smiley(locA, 5, "2026-11-30T22:30:00Z");
+  await smiley(locA, 1, "2026-11-30T20:30:00Z");
+
+  // NPS survey: scores 10, 9, 8, 6, 3, 10 and multiple choice [a, b], [a], [c].
+  const { id } = await surveys.createSurvey(T.admin, { name: "NPS survey" });
+  const version = await surveys.saveDraft(T.admin, {
+    surveyId: id,
+    questions: [
+      { type: "NPS", text: "Recommend us?" },
+      { type: "MULTIPLE_CHOICE", text: "What went well?", required: false, options: ["a", "b", "c"] },
+    ],
+  });
+  await surveys.publishSurvey(T.admin, { surveyId: id });
+  const [npsQ, choiceQ] = version.questions as [(typeof version.questions)[number], (typeof version.questions)[number]];
+  npsSurvey = { id, versionId: version.id, npsId: npsQ.id, choiceId: choiceQ.id, optionIds: choiceQ.options.map((o) => o.id) };
+  const [a, b, c] = npsSurvey.optionIds as [string, string, string];
+  const picks: (string[] | null)[] = [[a, b], [a], [c], null, null, null];
+  for (const [i, score] of [10, 9, 8, 6, 3, 10].entries()) {
+    const pick = picks[i];
+    await addResponse({
+      surveyId: id,
+      versionId: version.id,
+      locationId: locA,
+      occurredAt: "2026-12-03T10:00:00Z",
+      answers: [{ questionId: npsQ.id, numberValue: score }, ...(pick ? [{ questionId: choiceQ.id, optionIds: pick }] : [])],
+    });
+  }
+});
+
+afterAll(async () => {
+  await close();
+});
+
+describe("results for an admin (all locations)", () => {
+  it("counts accepted responses only and shows held-aside and over-quota separately", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    // 7 smileys on 2 Dec + 1 early on 1 Dec + 6 NPS = 14; the 23:30 local response on 30 Nov is outside.
+    expect(r.counts).toEqual({ accepted: 14, suspect: 1, overQuota: 1 });
+  });
+
+  it("CSAT: 5 of 8 smiley answers are 4 or 5 = 62.5%, from 8 answers, a small sample", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.csat).toEqual({ value: 62.5, n: 8, smallSample: true });
+  });
+
+  it("NPS: 3 promoters and 2 detractors out of 6 = +16.7", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.nps.n).toBe(6);
+    expect(r.nps.value).toBeCloseTo(16.667, 2);
+  });
+
+  it("distributions: every scale value listed, and multiple-choice shares are of respondents", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    const smiley = r.questions.find((q) => q.id === smileyQuestionId);
+    expect(smiley?.rows.map((row) => row.count)).toEqual([1, 1, 1, 2, 3]);
+    expect(smiley?.average).toBeCloseTo(29 / 8, 5);
+    const choice = r.questions.find((q) => q.id === npsSurvey.choiceId);
+    expect(choice?.answered).toBe(3);
+    expect(choice?.rows.map((row) => [row.label, row.count, Math.round(row.share)])).toEqual([
+      ["a", 2, 67],
+      ["b", 1, 33],
+      ["c", 1, 33],
+    ]);
+    const npsQ = r.questions.find((q) => q.id === npsSurvey.npsId);
+    expect(npsQ?.rows).toHaveLength(11);
+    expect(npsQ?.score?.kind).toBe("nps");
+  });
+
+  it("trend: one point per local day, empty days as zero, response time read in Nairobi", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.trend.unit).toBe("day");
+    expect(r.trend.points.map((p) => [p.period, p.responses])).toEqual([
+      ["2026-12-01", 1],
+      ["2026-12-02", 7],
+      ["2026-12-03", 6],
+      ["2026-12-04", 0],
+    ]);
+    expect(r.trend.points[1]?.csat).toMatchObject({ value: (4 / 7) * 100, n: 7 });
+    expect(r.trend.points[3]?.csat.value).toBeNull();
+  });
+
+  it("filters by survey and by location", async () => {
+    const bySurvey = await getResults(T.admin, { ...range, surveyId: npsSurvey.id }, NOW);
+    expect(bySurvey.counts.accepted).toBe(6);
+    expect(bySurvey.csat.n).toBe(0);
+    const byLocation = await getResults(T.admin, { ...range, locationId: T.locationIds[1] }, NOW);
+    expect(byLocation.counts.accepted).toBe(2);
+    expect(byLocation.csat.value).toBe(50);
+  });
+
+  it("defaults to the last 30 days ending today in Nairobi, and switches to weeks for long ranges", async () => {
+    const r = await getResults(T.admin, {}, NOW);
+    expect(r.filter).toMatchObject({ from: "2026-11-06", to: "2026-12-05" });
+    const long = await getResults(T.admin, { from: "2026-09-01", to: "2026-12-04" }, NOW);
+    expect(long.trend.unit).toBe("week");
+    expect(long.trend.points[0]?.period).toBe("2026-08-31"); // the Monday of 1 Sep
+    expect(long.counts.accepted).toBe(15); // now includes the 30 Nov (local) response
+  });
+
+  it("rejects reversed and over-long ranges", async () => {
+    await expect(getResults(T.admin, { from: "2026-12-04", to: "2026-12-01" }, NOW)).rejects.toThrow();
+    await expect(getResults(T.admin, { from: "2025-01-01", to: "2026-12-04" }, NOW)).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "VALIDATION_FAILED",
+    );
+  });
+});
+
+describe("results for a member (assigned to location A only)", () => {
+  it("sees only location A: CSAT 4 of 6 = 66.7% (5, 4, 4, 3, 1 and the early 5)", async () => {
+    const r = await getResults(T.member, range, NOW);
+    expect(r.counts.accepted).toBe(12);
+    expect(r.csat.n).toBe(6);
+    expect(r.csat.value).toBeCloseTo(66.667, 2);
+  });
+
+  it("cannot filter to an unassigned location", async () => {
+    await expect(getResults(T.member, { ...range, locationId: T.locationIds[1] }, NOW)).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "NOT_FOUND",
+    );
+  });
+
+  it("sees nothing at all when no location is assigned", async () => {
+    const unassigned = { ...T.member, locationScope: { kind: "some" as const, locationIds: [] } };
+    const r = await getResults(unassigned, range, NOW);
+    expect(r.counts).toEqual({ accepted: 0, suspect: 0, overQuota: 0 });
+    expect(r.questions).toEqual([]);
+  });
+});

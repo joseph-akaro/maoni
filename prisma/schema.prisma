@@ -1,5 +1,5 @@
-// Sikia data model — phase 0 (foundations).
-// Later phases add surveys, devices, responses, issues and so on (CLAUDE.md section 5).
+// Sikia data model. Phase 0: tenancy and audit. Phase 1: surveys, devices,
+// responses, usage and branding. Issues and public links come later (CLAUDE.md section 5).
 // Every tenant-owned table carries organizationId.
 
 generator client {
@@ -28,6 +28,31 @@ enum MemberRole {
   MEMBER
 }
 
+enum SurveyStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum QuestionType {
+  SMILEY
+  RATING
+  NPS
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  TEXT
+}
+
+enum ResponseSource {
+  KIOSK
+  PUBLIC_LINK
+}
+
+enum ResponseStatus {
+  ACCEPTED
+  SUSPECT
+}
+
 model Organization {
   id              String             @id @default(uuid(7)) @db.Uuid
   clerkOrgId      String             @unique
@@ -42,18 +67,28 @@ model Organization {
   locations       Location[]
   memberLocations MemberLocation[]
   auditLogs       AuditLog[]
+  surveys         Survey[]
+  surveyVersions  SurveyVersion[]
+  questions       Question[]
+  questionOptions QuestionOption[]
+  devices         Device[]
+  deviceSessions  DeviceSession[]
+  responses       Response[]
+  answers         Answer[]
+  usageCounters   UsageCounter[]
+  branding        Branding?
 }
 
 // Mirror of Clerk organisation memberships, kept in sync by the Clerk webhook.
 // Clerk remains the source of truth for the role; this table lets services list
 // members (for assignment and location access) without calling Clerk.
 model OrganizationMember {
-  id             String       @id @default(uuid(7)) @db.Uuid
-  organizationId String       @db.Uuid
+  id             String     @id @default(uuid(7)) @db.Uuid
+  organizationId String     @db.Uuid
   clerkUserId    String
-  role           MemberRole   @default(MEMBER)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  role           MemberRole @default(MEMBER)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -70,6 +105,8 @@ model Location {
 
   organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   memberLocations MemberLocation[]
+  devices         Device[]
+  responses       Response[]
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -113,4 +150,201 @@ model ProcessedWebhook {
   receivedAt DateTime @default(now())
 
   @@unique([source, eventId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: surveys (BR-03, BR-04)
+
+model Survey {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  status         SurveyStatus @default(DRAFT)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  versions     SurveyVersion[]
+  devices      Device[]
+  responses    Response[]
+
+  @@index([organizationId, status])
+}
+
+// One row per edit cycle. publishedAt null = the editable draft (at most one per
+// survey, always the highest number). Published versions are never changed, so
+// responses stay linked to exactly what the respondent saw.
+model SurveyVersion {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  surveyId       String    @db.Uuid
+  number         Int
+  publishedAt    DateTime?
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  survey       Survey       @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  questions    Question[]
+  responses    Response[]
+
+  @@unique([surveyId, number])
+  @@index([surveyId, publishedAt])
+}
+
+model Question {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  versionId      String       @db.Uuid
+  position       Int
+  type           QuestionType
+  text           String
+  required       Boolean      @default(true)
+  maxLength      Int?
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  version      SurveyVersion    @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  options      QuestionOption[]
+  answers      Answer[]
+
+  @@unique([versionId, position])
+}
+
+model QuestionOption {
+  id             String @id @default(uuid(7)) @db.Uuid
+  organizationId String @db.Uuid
+  questionId     String @db.Uuid
+  position       Int
+  label          String
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  question     Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: kiosk devices (BR-05, BR-12, NFR-02)
+
+model Device {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  locationId     String    @db.Uuid
+  surveyId       String    @db.Uuid
+  name           String
+  lastSeenAt     DateTime?
+  queueDepth     Int       @default(0)
+  appVersion     String?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  location     Location        @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  survey       Survey          @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  sessions     DeviceSession[]
+  responses    Response[]
+
+  @@index([organizationId, locationId])
+}
+
+// A pairing code becomes a device token once. Both are stored only as HMACs
+// (DEVICE_TOKEN_HMAC_KEY); the token is looked up by its non-secret prefix.
+model DeviceSession {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  organizationId   String    @db.Uuid
+  deviceId         String    @db.Uuid
+  pairingCodeHash  String?   @unique
+  pairingExpiresAt DateTime
+  pairingAttempts  Int       @default(0)
+  tokenPrefix      String?   @unique
+  tokenHash        String?
+  pairedAt         DateTime?
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  device       Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: responses (BR-04, BR-06, BR-08, BR-13, BR-18)
+// No respondent personal data and no IP addresses, ever.
+
+model Response {
+  id              String         @id @default(uuid(7)) @db.Uuid
+  organizationId  String         @db.Uuid
+  surveyId        String         @db.Uuid
+  surveyVersionId String         @db.Uuid
+  locationId      String         @db.Uuid
+  deviceId        String?        @db.Uuid
+  source          ResponseSource
+  status          ResponseStatus @default(ACCEPTED)
+  overQuota       Boolean        @default(false)
+  idempotencyKey  String
+  occurredAt      DateTime
+  receivedAt      DateTime       @default(now())
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  survey       Survey        @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  version      SurveyVersion @relation(fields: [surveyVersionId], references: [id], onDelete: Cascade)
+  location     Location      @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  device       Device?       @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  answers      Answer[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status, receivedAt])
+  @@index([locationId, receivedAt])
+  @@index([surveyId, receivedAt])
+}
+
+model Answer {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  responseId     String   @db.Uuid
+  questionId     String   @db.Uuid
+  numberValue    Int?
+  textValue      String?
+  optionIds      String[] @db.Uuid
+  piiFlag        Boolean  @default(false)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  response     Response     @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  question     Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([responseId, questionId])
+  @@index([questionId])
+}
+
+// Accepted responses per organisation per calendar month (UTC). Incremented in
+// the same transaction that creates the response, so a duplicate never counts.
+model UsageCounter {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  organizationId     String   @db.Uuid
+  periodStart        DateTime @db.Date
+  completedResponses Int      @default(0)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, periodStart])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: customer branding (BR-16, BR-17). Kept on downgrade; only shown when
+// the plan allows it and an operator has not disabled it.
+
+model Branding {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  organizationId     String   @unique @db.Uuid
+  displayName        String?
+  primaryColor       String?
+  logoKey            String?
+  logoBytes          Int?
+  thankYouText       String?
+  disabledByOperator Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }

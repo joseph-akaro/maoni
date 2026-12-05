@@ -78,3 +78,7 @@ export function listMembers(
     orderBy: { createdAt: "asc" },
   });
 }
+
+export async function setFreeTextEnabled(organizationId: string, enabled: boolean, db: Db = getDb()): Promise<void> {
+  await db.organization.updateMany({ where: { id: organizationId }, data: { freeTextEnabled: enabled } });
+}

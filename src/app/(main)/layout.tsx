@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { Metadata } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
 import { BRAND } from "@/lib/brand";
-import "./globals.css";
+import "../globals.css";
 
 export const metadata: Metadata = {
   title: BRAND.name,

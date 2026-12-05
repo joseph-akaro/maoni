@@ -1,6 +1,7 @@
 import "server-only";
 import { AppError } from "@/lib/errors";
-import type { Principal } from "@/lib/tenancy";
+import { z } from "zod";
+import { requireAdmin, type Principal } from "@/lib/tenancy";
 import * as repo from "./repository";
 import type { OrganizationRecord } from "./types";
 
@@ -25,4 +26,23 @@ export async function getCurrentOrganization(principal: Principal): Promise<Orga
 
 export function listMembers(principal: Principal) {
   return repo.listMembers(principal.organizationId);
+}
+
+// Free text is off by default (BR-09). Turning it off later does not touch saved
+// answers; it only stops new free-text questions from being added or published.
+export async function setFreeTextEnabled(principal: Principal, input: unknown): Promise<void> {
+  requireAdmin(principal);
+  const { enabled } = z.object({ enabled: z.boolean() }).parse(input);
+  await repo.setFreeTextEnabled(principal.organizationId, enabled);
+}
+
+// Ingestion plane: the organisation behind an authenticated device. A suspended
+// tenant's devices stop working (BR-19).
+export async function getActiveOrganization(organizationId: string): Promise<OrganizationRecord> {
+  const organization = await repo.findById(organizationId);
+  if (!organization) throw new AppError("DEVICE_UNAUTHORIZED", "Device is not paired");
+  if (organization.status === "SUSPENDED") {
+    throw new AppError("ORGANIZATION_SUSPENDED", "This organisation is suspended");
+  }
+  return organization;
 }

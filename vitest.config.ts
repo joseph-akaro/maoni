@@ -13,6 +13,8 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     setupFiles: ["tests/setup.ts"],
     testTimeout: 30_000,
-    hookTimeout: 60_000,
+    // Each integration file boots its own PGlite (WASM Postgres), which takes
+    // ~25 s on a slow machine and longer when several files boot in parallel.
+    hookTimeout: 180_000,
   },
 });
