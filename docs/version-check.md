@@ -35,3 +35,21 @@ Checked against the npm registry on 2026-12-04, compared with the pins in CLAUDE
 ## Plan limits to re-check (BRD section 10)
 
 Not re-verified in this session (needs the vendors' pricing pages): Clerk free-tier organisation and member limits, Neon restore windows, Vercel firewall rule limits.
+
+# Re-check at the start of phase 1 (2026-12-05)
+
+`npm view <pkg> dist-tags`: no pinned package has a new stable release that changes the decision.
+
+| Package | Pinned | Latest stable | Decision |
+|---|---|---|---|
+| next / eslint-config-next | 16.4.6 | 16.5.0 | Keep; take in the monthly window |
+| @clerk/nextjs | 7.10.11 | 7.12.0 | Keep; take in the monthly window |
+| prisma / @prisma/client / @prisma/adapter-neon | 7.10.1 | 7.10.1 (`latest` tag on `prisma` is 8.0.0-rc.40) | Keep |
+| typescript | 6.0.3 | 7.0.2 | Keep: typescript-eslint 8.74.0 is still the latest |
+| zod, vitest, vite, eslint, react, @neondatabase/serverless, pglite | — | unchanged | — |
+
+Node on the dev machine: 24.19.0.
+
+## Phasing decision for phase 1
+
+CLAUDE.md lists public links in phase 1; the BRD (which wins) defers "public survey links with QR codes and abuse controls" to phase 3 (section 5 and the roadmap). Public links, the `PublicLink` table and `/api/v1/public/*` are therefore deferred. `Response.source` already has `PUBLIC_LINK` so no response migration is needed later.

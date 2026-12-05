@@ -5,6 +5,7 @@ import type { Principal } from "@/lib/tenancy";
 import * as audit from "@/modules/audit/service";
 import * as locations from "@/modules/locations/service";
 import * as organizations from "@/modules/organizations/service";
+import * as surveys from "@/modules/surveys/service";
 import { createTestDb } from "../helpers/db";
 import { seedTenant, type Tenant } from "../helpers/fixtures";
 
@@ -81,6 +82,39 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     },
   },
   {
+    name: "surveys.listSurveys returns none of B's surveys",
+    attack: (p) => surveys.listSurveys(p),
+    expect: {
+      check: (result, victim) => expect((result as { id: string }[]).map((s) => s.id)).not.toContain(victim.surveyId),
+    },
+  },
+  {
+    name: "surveys.getSurvey cannot read B's survey",
+    attack: (p, v) => surveys.getSurvey(p, { surveyId: v.surveyId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "surveys.renameSurvey cannot change B's survey",
+    attack: (p, v) => surveys.renameSurvey(p, { surveyId: v.surveyId, name: "pwned" }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "surveys.saveDraft cannot edit B's survey",
+    attack: (p, v) =>
+      surveys.saveDraft(p, { surveyId: v.surveyId, questions: [{ type: "NPS", text: "pwned", required: true }] }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "surveys.publishSurvey cannot publish B's survey",
+    attack: (p, v) => surveys.publishSurvey(p, { surveyId: v.surveyId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "surveys.archiveSurvey cannot archive B's survey",
+    attack: (p, v) => surveys.archiveSurvey(p, { surveyId: v.surveyId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
     name: "audit.listAuditLog returns none of B's entries",
     attack: async (p, v) => {
       await audit.record({
@@ -116,6 +150,13 @@ describe("tenancy matrix: organisation A cannot touch organisation B", () => {
   it("B's data is unchanged after every attack", async () => {
     const rows = await db.location.findMany({ where: { organizationId: B.organizationId }, orderBy: { name: "asc" } });
     expect(rows.map((r) => r.name)).toEqual(["b Branch", "b Main"]);
+    const survey = await db.survey.findUniqueOrThrow({
+      where: { id: B.surveyId },
+      include: { versions: { include: { questions: true } } },
+    });
+    expect(survey).toMatchObject({ name: "b Survey", status: "PUBLISHED" });
+    expect(survey.versions).toHaveLength(1);
+    expect(survey.versions[0]?.questions.map((q) => q.text)).toEqual(["How was your visit?"]);
   });
 });
 
@@ -133,6 +174,14 @@ describe("authorization within a tenant: admin versus member", () => {
     await expectAppError(locations.createLocation(A.member, { name: "New" }), "FORBIDDEN");
     await expectAppError(locations.renameLocation(A.member, { locationId: A.locationIds[0], name: "X" }), "FORBIDDEN");
     await expectAppError(locations.deleteLocation(A.member, { locationId: A.locationIds[0] }), "FORBIDDEN");
+  });
+
+  it("a member can read surveys but cannot build, publish or archive them", async () => {
+    expect((await surveys.listSurveys(A.member)).map((s) => s.id)).toContain(A.surveyId);
+    await expectAppError(surveys.createSurvey(A.member, { name: "X" }), "FORBIDDEN");
+    await expectAppError(surveys.saveDraft(A.member, { surveyId: A.surveyId, questions: [] }), "FORBIDDEN");
+    await expectAppError(surveys.publishSurvey(A.member, { surveyId: A.surveyId }), "FORBIDDEN");
+    await expectAppError(surveys.archiveSurvey(A.member, { surveyId: A.surveyId }), "FORBIDDEN");
   });
 
   it("a member cannot read the audit log", async () => {
