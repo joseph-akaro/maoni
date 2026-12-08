@@ -120,10 +120,10 @@ export async function totals(scope: ResultsScope, db: Db = getDb()): Promise<Sco
   return row ?? { responses: 0, csatTotal: 0, csatSatisfied: 0, npsTotal: 0, npsPromoters: 0, npsDetractors: 0 };
 }
 
-// Accepted responses and score counts per day or week, in the reporting time zone.
+// Accepted responses and score counts per day, week or month, in the reporting time zone.
 export function trend(
   scope: ResultsScope,
-  unit: "day" | "week",
+  unit: "day" | "week" | "month",
   timeZone: string,
   db: Db = getDb(),
 ): Promise<TrendRow[]> {
@@ -213,4 +213,40 @@ export function byWeekdayHour(scope: ResultsScope, timeZone: string, db: Db = ge
     LEFT JOIN "Answer" a ON a."responseId" = r.id
     LEFT JOIN "Question" q ON q.id = a."questionId"
     GROUP BY 1, 2`;
+}
+
+// Events that can explain a change in a trend (BR-31). Times are UTC instants.
+
+export function listPublishedVersions(
+  organizationId: string,
+  surveyId: string | null,
+  from: Date,
+  to: Date,
+  db: Db = getDb(),
+) {
+  return db.surveyVersion.findMany({
+    where: { organizationId, ...(surveyId ? { surveyId } : {}), publishedAt: { gte: from, lt: to } },
+    select: { number: true, publishedAt: true, survey: { select: { name: true } } },
+    orderBy: { publishedAt: "asc" },
+  });
+}
+
+export function listAddedDevices(
+  organizationId: string,
+  filter: { locationIds: readonly string[] | null; surveyId: string | null; deviceId: string | null },
+  from: Date,
+  to: Date,
+  db: Db = getDb(),
+) {
+  return db.device.findMany({
+    where: {
+      organizationId,
+      createdAt: { gte: from, lt: to },
+      ...(filter.locationIds ? { locationId: { in: [...filter.locationIds] } } : {}),
+      ...(filter.surveyId ? { surveyId: filter.surveyId } : {}),
+      ...(filter.deviceId ? { id: filter.deviceId } : {}),
+    },
+    select: { name: true, createdAt: true, location: { select: { name: true } } },
+    orderBy: { createdAt: "asc" },
+  });
 }

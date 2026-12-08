@@ -77,6 +77,14 @@ select.input { min-width: 160px; background: #fff; }
 .chart .hit:hover + .bar, .chart .bar:hover { fill: #9a3412; }
 .chart .axis { stroke: #c9c9c4; stroke-width: 1; }
 .chart .tick { font-size: 11px; fill: #555; }
+.chart .marker-line { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.5; }
+.chart .marker { fill: var(--ink); stroke: #fff; stroke-width: 2; }
+.chart .marker-hit { fill: transparent; }
+.events { list-style: none; padding: 0; margin: 8px 0 0; font-size: 0.85rem; }
+.events li { padding: 2px 0; }
+.events .marker-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); margin-right: 8px; vertical-align: middle; }
+.unit-switch { font-size: 0.85rem; font-weight: 400; margin-left: 12px; }
+.unit-switch a[aria-current="true"] { font-weight: 600; color: var(--ink); text-decoration: none; }
 .score { display: inline-flex; gap: 8px; align-items: center; }
 .dist { width: 100%; border-collapse: collapse; }
 .dist th { text-align: left; font-weight: 500; padding: 4px 12px 4px 0; white-space: nowrap; width: 1%; }

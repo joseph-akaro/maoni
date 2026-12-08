@@ -4,7 +4,7 @@ import { canAccessLocation, requireLocationAccess, type Principal } from "@/lib/
 import { SCALE, type QuestionType } from "@/modules/surveys/types";
 import { csat, distribution, nps, SMALL_SAMPLE_DEFAULT, type DistributionRow, type Figure } from "./metrics";
 import * as repo from "./repository";
-import { DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, resultsFilterSchema } from "./schemas";
+import { DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, resultsFilterSchema, trendUnitSchema, type TREND_UNITS } from "./schemas";
 
 // Results for the dashboard (BR-10, BR-34; CLAUDE.md section 10). Counts and
 // scores use accepted responses only; held-aside (suspect) and over-quota
@@ -19,6 +19,9 @@ const DAY_MS = 86_400_000;
 const CLOCK_AHEAD_MS = 5 * 60_000;
 const MAX_OCCURRED_AGE_MS = 30 * DAY_MS;
 const WEEKLY_AFTER_DAYS = 62;
+const MONTHLY_AFTER_DAYS = 183;
+// Longer ranges are grouped by week even when days are asked for: too many bars to read.
+const MAX_DAILY_DAYS = 92;
 
 export const SMILEY_LABELS = ["Very bad", "Bad", "Okay", "Good", "Very good"] as const;
 
@@ -34,7 +37,19 @@ export type ResultsFilter = {
 // The same filter over the equally long period just before it (BR-30).
 export type PeriodSummary = { from: string; to: string; responses: number; csat: Figure; nps: Figure };
 
+export type TrendUnit = (typeof TREND_UNITS)[number];
+
 export type TrendPoint = { period: string; responses: number; csat: Figure; nps: Figure };
+
+// Something that happened which may explain a change in the trend (BR-31).
+// Resolved issues join these in phase 3.
+export type TrendEvent = {
+  kind: "survey_published" | "device_added";
+  at: string; // ISO instant
+  date: string; // local calendar day
+  period: string; // the trend point it falls in
+  label: string;
+};
 
 export type QuestionResult = {
   id: string;
@@ -57,7 +72,7 @@ export type Results = {
   csat: Figure;
   nps: Figure;
   previous: PeriodSummary;
-  trend: { unit: "day" | "week"; points: TrendPoint[] };
+  trend: { unit: TrendUnit; points: TrendPoint[]; events: TrendEvent[] };
   questions: QuestionResult[];
 };
 
@@ -67,14 +82,15 @@ export async function getResults(principal: Principal, input: unknown, now: Date
   const length = daysBetween(filter.from, filter.to) + 1;
   const previousTo = addDays(filter.from, -1);
   const previousFrom = addDays(previousTo, -(length - 1));
-  const unit = length > WEEKLY_AFTER_DAYS ? "week" : "day";
+  const unit = trendUnit(trendUnitSchema.parse(input).unit, length);
 
-  const [statusCounts, answerCounts, answered, trendRows, previousTotals] = await Promise.all([
+  const [statusCounts, answerCounts, answered, trendRows, previousTotals, events] = await Promise.all([
     repo.countByStatus(scope),
     repo.countAnswers(scope),
     repo.countAnswered(scope),
     repo.trend(scope, unit, REPORTING_TIME_ZONE),
     repo.totals(scopeFor(principal, filter, previousFrom, previousTo)),
+    trendEvents(principal, filter, unit),
   ]);
   const questions = await repo.findQuestions(
     principal.organizationId,
@@ -95,9 +111,42 @@ export async function getResults(principal: Principal, input: unknown, now: Date
     csat: csat({ satisfied: sum("csatSatisfied"), total: sum("csatTotal") }, minSample),
     nps: nps({ promoters: sum("npsPromoters"), detractors: sum("npsDetractors"), total: sum("npsTotal") }, minSample),
     previous: { from: previousFrom, to: previousTo, ...scores(previousTotals, minSample) },
-    trend: { unit, points: fillPeriods(filter.from, filter.to, unit, trendRows, minSample) },
+    trend: { unit, points: fillPeriods(filter.from, filter.to, unit, trendRows, minSample), events },
     questions: rankQuestions(questionResults(questions, answerCounts, answered, minSample)),
   };
+}
+
+function trendUnit(requested: TrendUnit | undefined, length: number): TrendUnit {
+  if (requested === "day") return length > MAX_DAILY_DAYS ? "week" : "day";
+  if (requested) return requested;
+  return length > MONTHLY_AFTER_DAYS ? "month" : length > WEEKLY_AFTER_DAYS ? "week" : "day";
+}
+
+// Survey publishes and new devices within the range, under the same filter as
+// the trend: devices only in locations the principal can see, and none when only
+// public links are shown. Survey publishes apply to every location.
+async function trendEvents(principal: Principal, filter: ResultsFilter, unit: TrendUnit): Promise<TrendEvent[]> {
+  const from = zonedMidnightUtc(filter.from, REPORTING_TIME_ZONE);
+  const to = zonedMidnightUtc(addDays(filter.to, 1), REPORTING_TIME_ZONE);
+  const locationIds = filter.locationId ? [filter.locationId] : scopedLocationIds(principal);
+  const [versions, devices] = await Promise.all([
+    filter.deviceId ? [] : repo.listPublishedVersions(principal.organizationId, filter.surveyId, from, to),
+    filter.source === "PUBLIC_LINK"
+      ? []
+      : repo.listAddedDevices(principal.organizationId, { locationIds, surveyId: filter.surveyId, deviceId: filter.deviceId }, from, to),
+  ]);
+  const event = (kind: TrendEvent["kind"], at: Date, label: string): TrendEvent => {
+    const date = localDate(at, REPORTING_TIME_ZONE);
+    return { kind, at: at.toISOString(), date, period: periodOf(date, unit), label };
+  };
+  return [
+    ...versions.flatMap((v) =>
+      v.publishedAt
+        ? [event("survey_published", v.publishedAt, `${v.survey.name} version ${v.number} published`)]
+        : [],
+    ),
+    ...devices.map((d) => event("device_added", d.createdAt, `Device ${d.name} added at ${d.location.name}`)),
+  ].sort((a, b) => a.at.localeCompare(b.at));
 }
 
 // Devices a principal may filter by: those in locations they can see.
@@ -220,18 +269,12 @@ function questionResults(
     .sort((a, b) => a.surveyName.localeCompare(b.surveyName) || b.versionNumber - a.versionNumber);
 }
 
-// Every day (or week) in the range, including empty ones, so gaps show as zero.
-function fillPeriods(
-  from: string,
-  to: string,
-  unit: "day" | "week",
-  rows: repo.TrendRow[],
-  minSample: number,
-): TrendPoint[] {
+// Every day, week or month in the range, including empty ones, so gaps show as zero.
+function fillPeriods(from: string, to: string, unit: TrendUnit, rows: repo.TrendRow[], minSample: number): TrendPoint[] {
   const byPeriod = new Map(rows.map((r) => [r.period, r]));
-  const step = unit === "day" ? 1 : 7;
+  const next = (period: string) => (unit === "day" ? addDays(period, 1) : unit === "week" ? addDays(period, 7) : nextMonth(period));
   const points: TrendPoint[] = [];
-  for (let period = unit === "day" ? from : mondayOf(from); period <= to; period = addDays(period, step)) {
+  for (let period = periodOf(from, unit); period <= to; period = next(period)) {
     const r = byPeriod.get(period);
     points.push({
       period,
@@ -265,6 +308,18 @@ export function daysBetween(from: string, to: string): number {
 function mondayOf(date: string): string {
   const weekday = new Date(toUtcMs(date)).getUTCDay(); // 0 = Sunday
   return addDays(date, -((weekday + 6) % 7));
+}
+
+// The first day of the trend period a date falls in; matches date_trunc in the trend query.
+export function periodOf(date: string, unit: TrendUnit): string {
+  if (unit === "day") return date;
+  if (unit === "week") return mondayOf(date);
+  return `${date.slice(0, 7)}-01`;
+}
+
+function nextMonth(firstOfMonth: string): string {
+  const [y, m] = firstOfMonth.split("-").map(Number) as [number, number];
+  return fromUtcMs(Date.UTC(y, m, 1));
 }
 
 export function localDate(at: Date, timeZone: string): string {

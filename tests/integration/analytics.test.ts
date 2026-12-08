@@ -356,3 +356,63 @@ describe("day and hour view (BR-33)", () => {
     );
   });
 });
+
+describe("trend grouping and event markers (BR-31)", () => {
+  // A new device at location B on 1 Dec (13:00 local), and a new version of the
+  // smiley survey published at 00:30 local on 3 Dec (21:30 UTC on 2 Dec).
+  beforeAll(async () => {
+    const locB = T.locationIds[1] as string;
+    await db.device.create({
+      data: { organizationId: T.organizationId, locationId: locB, surveyId: T.surveyId, name: "Door tablet", createdAt: new Date("2026-12-01T10:00:00Z") },
+    });
+    await db.surveyVersion.create({
+      data: { organizationId: T.organizationId, surveyId: T.surveyId, number: 2, publishedAt: new Date("2026-12-02T21:30:00Z") },
+    });
+  });
+
+  it("lists events in local time, each placed in its trend day", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.trend.events.map((e) => [e.kind, e.date, e.period, e.label])).toEqual([
+      ["device_added", "2026-12-01", "2026-12-01", "Device Door tablet added at an Branch"],
+      ["survey_published", "2026-12-03", "2026-12-03", "an Survey version 2 published"],
+    ]);
+  });
+
+  it("applies the filter: members see no devices outside their locations; links-only hides devices; one device hides publishes", async () => {
+    const kinds = async (principal: typeof T.admin, filter: object) =>
+      (await getResults(principal, { ...range, ...filter }, NOW)).trend.events.map((e) => e.kind);
+    expect(await kinds(T.member, {})).toEqual(["survey_published"]);
+    expect(await kinds(T.admin, { source: "PUBLIC_LINK" })).toEqual(["survey_published"]);
+    expect(await kinds(T.admin, { surveyId: npsSurvey.id })).toEqual([]);
+    const door = await db.device.findFirstOrThrow({ where: { organizationId: T.organizationId, name: "Door tablet" } });
+    expect(await kinds(T.admin, { deviceId: door.id })).toEqual(["device_added"]);
+  });
+
+  it("groups by month on request, with events in their month", async () => {
+    const r = await getResults(T.admin, { ...range, unit: "month" }, NOW);
+    expect(r.trend.unit).toBe("month");
+    expect(r.trend.points.map((p) => [p.period, p.responses])).toEqual([["2026-12-01", 14]]);
+    expect(r.trend.events.every((e) => e.period === "2026-12-01")).toBe(true);
+  });
+
+  it("chooses months for ranges over six months, and weeks when days are asked for over 92 days", async () => {
+    const long = await getResults(T.admin, { from: "2026-06-01", to: "2026-12-04" }, NOW);
+    expect(long.trend.unit).toBe("month");
+    expect(long.trend.points.map((p) => p.period)).toEqual([
+      "2026-06-01",
+      "2026-07-01",
+      "2026-08-01",
+      "2026-09-01",
+      "2026-10-01",
+      "2026-11-01",
+      "2026-12-01",
+    ]);
+    expect(long.trend.points.at(-2)?.responses).toBe(1); // the 23:30 local response on 30 Nov
+    const days = await getResults(T.admin, { from: "2026-09-01", to: "2026-12-04", unit: "day" }, NOW);
+    expect(days.trend.unit).toBe("week");
+  });
+
+  it("rejects an unknown grouping", async () => {
+    await expect(getResults(T.admin, { ...range, unit: "year" }, NOW)).rejects.toThrow();
+  });
+});

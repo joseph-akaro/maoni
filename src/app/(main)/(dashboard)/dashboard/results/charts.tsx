@@ -59,6 +59,8 @@ export function StatTile({
 }
 
 export type BarPoint = { label: string; value: number | null; title: string };
+// An event marked on a column (BR-31): a dashed line behind the bar and a dot above it.
+export type ChartMarker = { index: number; title: string };
 
 // Vertical bars over time. The domain always includes zero, so NPS can go negative.
 export function BarChart({
@@ -66,11 +68,13 @@ export function BarChart({
   points,
   domain,
   format,
+  markers = [],
 }: {
   title: string;
   points: BarPoint[];
   domain: [number, number];
   format: (value: number) => string;
+  markers?: ChartMarker[];
 }) {
   const width = 640;
   const height = 140;
@@ -99,6 +103,10 @@ export function BarChart({
         <text className="tick" x={pad.left - 6} y={y(0) + 4} textAnchor="end">
           {format(0)}
         </text>
+        {markers.map((m) => {
+          const cx = pad.left + m.index * slot + slot / 2;
+          return <line key={`line-${m.index}`} className="marker-line" x1={cx} x2={cx} y1={pad.top / 2} y2={pad.top + plotH} />;
+        })}
         {points.map((p, i) => {
           const x = pad.left + i * slot + (slot - barW) / 2;
           const top = p.value === null ? y(0) : Math.min(y(p.value), y(0));
@@ -124,6 +132,19 @@ export function BarChart({
                   {p.label}
                 </text>
               ) : null}
+            </g>
+          );
+        })}
+        {markers.map((m) => {
+          const cx = pad.left + m.index * slot + slot / 2;
+          return (
+            <g key={`dot-${m.index}`}>
+              <circle className="marker-hit" cx={cx} cy={pad.top / 2} r={8}>
+                <title>{m.title}</title>
+              </circle>
+              <circle className="marker" cx={cx} cy={pad.top / 2} r={4}>
+                <title>{m.title}</title>
+              </circle>
             </g>
           );
         })}

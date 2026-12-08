@@ -299,6 +299,20 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     expect: { error: "NOT_FOUND" },
   },
   {
+    name: "analytics.getResults marks none of B's survey publishes or devices on the trend",
+    attack: async (p) => (await analytics.getResults(p, {})).trend.events.map((e) => e.label),
+    expect: {
+      check: (labels) => {
+        const text = (labels as string[]).join("\n");
+        // A's own events are there (seeded today), B's are not.
+        expect(text).toContain("A tablet");
+        expect(text).toContain("a Survey version 1 published");
+        expect(text).not.toContain("B tablet");
+        expect(text).not.toContain("b Survey");
+      },
+    },
+  },
+  {
     name: "analytics.listFilterDevices returns none of B's devices",
     attack: (p) => analytics.listFilterDevices(p),
     expect: { check: (result) => expect((result as { id: string }[]).map((d) => d.id)).not.toContain(bDeviceId) },

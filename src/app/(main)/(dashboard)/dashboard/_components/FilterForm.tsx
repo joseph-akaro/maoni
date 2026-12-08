@@ -26,11 +26,13 @@ type Props = {
   surveys: { id: string; name: string }[];
   locations: { id: string; name: string }[];
   devices: { id: string; name: string; revokedAt: Date | null }[];
+  // View settings outside the filter (such as the trend grouping) kept across submits.
+  keep?: Record<string, string>;
 };
 
-export function FilterForm({ path, filter, requested, today, allLocations, surveys, locations, devices }: Props) {
+export function FilterForm({ path, filter, requested, today, allLocations, surveys, locations, devices, keep = {} }: Props) {
   const preset = (days: number) =>
-    `${path}?${new URLSearchParams({ ...requested, from: addDays(today, -(days - 1)), to: today }).toString()}`;
+    `${path}?${new URLSearchParams({ ...requested, ...keep, from: addDays(today, -(days - 1)), to: today }).toString()}`;
   return (
     <form className="card filters" method="get" action={path}>
       <select className="input" name="surveyId" defaultValue={filter.surveyId ?? ""} aria-label="Survey">
@@ -69,6 +71,9 @@ export function FilterForm({ path, filter, requested, today, allLocations, surve
       <label className="check">
         To <input className="input date" type="date" name="to" defaultValue={filter.to} max={today} />
       </label>
+      {Object.entries(keep).map(([name, value]) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
       <button className="button">Apply</button>
       <span className="small presets">
         Last <Link href={preset(7)}>7</Link> · <Link href={preset(30)}>30</Link> · <Link href={preset(90)}>90</Link> days
