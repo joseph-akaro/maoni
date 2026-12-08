@@ -46,7 +46,7 @@ and tests for BR-09, BR-10, BR-11 and BR-13 and the audit log, subject to the br
 ## Verification run on 2026-12-08
 
 - `npm run lint`, `npm run typecheck`, `npm run build`: clean.
-- `npm test`: 199 tests across 13 files, all passing. The tenancy matrix now has 52 cases, with phase 2 cases for
+- `npm test`: 199 tests across 13 files, all passing. The tenancy test file now runs 52 tests, with phase 2 matrix cases for
   the sample setting, the device filter, comparison, the weekday/hour view, trend markers, export, comments,
   reveal, and held-aside list, release and delete.
 - Neon: migration `20261208000000_phase2_min_sample` applied to the production branch (through the port-443
