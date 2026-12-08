@@ -9,4 +9,5 @@ export type OrganizationRecord = {
   plan: Plan;
   status: OrganizationStatus;
   freeTextEnabled: boolean;
+  minSampleSize: number;
 };

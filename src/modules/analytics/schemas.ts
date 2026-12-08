@@ -2,12 +2,14 @@ import { z } from "zod";
 
 const isoDate = z.iso.date();
 
-// Dashboard filters, from the URL (BR-10). Dates are calendar days in the
+// Dashboard filters, from the URL (BR-10, BR-35). Dates are calendar days in the
 // reporting time zone; "to" is inclusive.
 export const resultsFilterSchema = z
   .object({
     surveyId: z.uuid().optional(),
     locationId: z.uuid().optional(),
+    deviceId: z.uuid().optional(),
+    source: z.enum(["KIOSK", "PUBLIC_LINK"]).optional(),
     from: isoDate.optional(),
     to: isoDate.optional(),
   })

@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
-import { getResults } from "@/modules/analytics/service";
+import { getResults, listFilterDevices } from "@/modules/analytics/service";
+import * as devices from "@/modules/devices/service";
+import * as organizations from "@/modules/organizations/service";
 import * as surveys from "@/modules/surveys/service";
 import { createTestDb } from "../helpers/db";
 import { seedTenant, type Tenant } from "../helpers/fixtures";
@@ -172,6 +174,43 @@ describe("results for an admin (all locations)", () => {
     expect(long.counts.accepted).toBe(15); // now includes the 30 Nov (local) response
   });
 
+  it("previous period: the 4 days before (27-30 Nov) hold the one 23:30 local response, scoring 1", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.previous).toMatchObject({ from: "2026-11-27", to: "2026-11-30", responses: 1 });
+    expect(r.previous.csat).toEqual({ value: 0, n: 1, smallSample: true });
+    expect(r.previous.nps.value).toBeNull();
+  });
+
+  it("ranks questions lowest first: smiley (avg 3.63 of 1-5 = 66%) before NPS (avg 7.67 of 0-10 = 77%), choice last", async () => {
+    const r = await getResults(T.admin, range, NOW);
+    expect(r.questions.map((q) => q.id)).toEqual([smileyQuestionId, npsSurvey.npsId, npsSurvey.choiceId]);
+  });
+
+  it("filters by source and by device", async () => {
+    expect((await getResults(T.admin, { ...range, source: "KIOSK" }, NOW)).counts.accepted).toBe(14);
+    expect((await getResults(T.admin, { ...range, source: "PUBLIC_LINK" }, NOW)).counts.accepted).toBe(0);
+    const { deviceId } = await devices.createDevice(T.admin, { name: "Idle tablet", locationId: T.locationIds[0], surveyId: T.surveyId });
+    const byDevice = await getResults(T.admin, { ...range, deviceId }, NOW);
+    expect(byDevice.counts.accepted).toBe(0); // the seeded responses came from no device
+    expect((await listFilterDevices(T.admin)).map((d) => d.id)).toContain(deviceId);
+    await expect(getResults(T.admin, { ...range, source: "EMAIL" }, NOW)).rejects.toThrow();
+  });
+
+  it("uses the organisation's minimum sample: 8 answers is small at 30 but not at 5", async () => {
+    await expect(organizations.setMinSampleSize(T.member, { minSampleSize: 5 })).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "FORBIDDEN",
+    );
+    await expect(organizations.setMinSampleSize(T.admin, { minSampleSize: 0 })).rejects.toThrow();
+    await organizations.setMinSampleSize(T.admin, { minSampleSize: 5 });
+    try {
+      const r = await getResults(T.admin, range, NOW);
+      expect(r.minSample).toBe(5);
+      expect(r.csat).toEqual({ value: 62.5, n: 8, smallSample: false });
+    } finally {
+      await organizations.setMinSampleSize(T.admin, { minSampleSize: 30 });
+    }
+  });
+
   it("rejects reversed and over-long ranges", async () => {
     await expect(getResults(T.admin, { from: "2026-12-04", to: "2026-12-01" }, NOW)).rejects.toThrow();
     await expect(getResults(T.admin, { from: "2025-01-01", to: "2026-12-04" }, NOW)).rejects.toSatisfy(
@@ -192,6 +231,14 @@ describe("results for a member (assigned to location A only)", () => {
     await expect(getResults(T.member, { ...range, locationId: T.locationIds[1] }, NOW)).rejects.toSatisfy(
       (e: unknown) => e instanceof AppError && e.code === "NOT_FOUND",
     );
+  });
+
+  it("cannot filter by, or list, a device in an unassigned location", async () => {
+    const { deviceId } = await devices.createDevice(T.admin, { name: "B tablet", locationId: T.locationIds[1], surveyId: T.surveyId });
+    await expect(getResults(T.member, { ...range, deviceId }, NOW)).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "NOT_FOUND",
+    );
+    expect((await listFilterDevices(T.member)).map((d) => d.id)).not.toContain(deviceId);
   });
 
   it("sees nothing at all when no location is assigned", async () => {

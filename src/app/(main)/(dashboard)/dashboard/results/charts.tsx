@@ -13,6 +13,15 @@ export function formatNps(value: number | null): string {
   return rounded > 0 ? `+${rounded}` : String(rounded);
 }
 
+// Change against the previous period, e.g. "+5 points" or "−3 responses".
+export function formatChange(value: number | null, unit: "points" | "responses"): string | null {
+  if (value === null) return null;
+  const rounded = Math.round(value);
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "±";
+  const label = Math.abs(rounded) === 1 ? unit.replace(/s$/, "") : unit;
+  return `${sign}${Math.abs(rounded)} ${label}`;
+}
+
 // A headline number with the count behind it, flagged when the sample is small.
 export function StatTile({
   label,
@@ -21,6 +30,7 @@ export function StatTile({
   unit,
   smallSample,
   minSample,
+  change,
 }: {
   label: string;
   value: string;
@@ -28,6 +38,8 @@ export function StatTile({
   unit: string;
   smallSample?: boolean;
   minSample?: number;
+  // e.g. "+5 points vs the previous 30 days"
+  change?: string | null;
 }) {
   return (
     <div className="stat">
@@ -41,6 +53,7 @@ export function StatTile({
           </span>
         ) : null}
       </div>
+      {change ? <div className="stat-change">{change}</div> : null}
     </div>
   );
 }

@@ -55,3 +55,9 @@ export function distribution(
     }),
   };
 }
+
+// Change against the previous period (BR-30): a plain difference, in points for
+// CSAT and NPS and in responses for counts. Empty when either side has no data.
+export function change(current: number | null, previous: number | null): number | null {
+  return current === null || previous === null ? null : current - previous;
+}

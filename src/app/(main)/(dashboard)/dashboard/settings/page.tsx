@@ -1,7 +1,7 @@
-import { getCurrentOrganization } from "@/modules/organizations/service";
+import { getCurrentOrganization, MIN_SAMPLE_LIMITS } from "@/modules/organizations/service";
 import { ActionForm } from "../_components/ActionForm";
 import { AdminOnly, loadPrincipal } from "../_lib/principal";
-import { setFreeTextAction } from "./actions";
+import { setFreeTextAction, setMinSampleAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +24,28 @@ export default async function SettingsPage() {
           <label className="check">
             <input type="checkbox" name="enabled" defaultChecked={organization.freeTextEnabled} />
             Allow free-text questions
+          </label>
+        </ActionForm>
+      </div>
+      <div className="card">
+        <h2>Small-sample warning</h2>
+        <p className="muted">
+          Scores based on fewer answers than this are marked &ldquo;small sample&rdquo;, and locations below it are flagged
+          in comparisons. The default is 30.
+        </p>
+        <ActionForm action={setMinSampleAction} submitLabel="Save">
+          <label className="check">
+            Minimum answers{" "}
+            <input
+              className="input number"
+              type="number"
+              name="minSampleSize"
+              min={MIN_SAMPLE_LIMITS.min}
+              max={MIN_SAMPLE_LIMITS.max}
+              step={1}
+              required
+              defaultValue={organization.minSampleSize}
+            />
           </label>
         </ActionForm>
       </div>

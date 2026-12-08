@@ -1,17 +1,25 @@
 import Link from "next/link";
 import { z } from "zod";
 import { AppError } from "@/lib/errors";
-import { addDays, getResults, localDate, REPORTING_TIME_ZONE, type Results } from "@/modules/analytics/service";
+import { change } from "@/modules/analytics/metrics";
+import {
+  addDays,
+  getResults,
+  listFilterDevices,
+  localDate,
+  REPORTING_TIME_ZONE,
+  type Results,
+} from "@/modules/analytics/service";
 import { listLocations } from "@/modules/locations/service";
 import { listSurveys } from "@/modules/surveys/service";
 import { loadPrincipal } from "../_lib/principal";
-import { BarChart, DistributionBars, figureText, formatNps, formatPercent, StatTile } from "./charts";
+import { BarChart, DistributionBars, figureText, formatChange, formatNps, formatPercent, StatTile } from "./charts";
 
 export const dynamic = "force-dynamic";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
-const FILTER_KEYS = ["surveyId", "locationId", "from", "to"] as const;
+const FILTER_KEYS = ["surveyId", "locationId", "deviceId", "source", "from", "to"] as const;
 
 function readFilter(params: Record<string, string | string[] | undefined>) {
   const filter: Partial<Record<(typeof FILTER_KEYS)[number], string>> = {};
@@ -42,8 +50,13 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
     problem = error instanceof z.ZodError ? (error.issues[0]?.message ?? "Invalid filter") : error.message;
     results = await getResults(principal, {});
   }
-  const [locations, surveys] = await Promise.all([listLocations(principal), listSurveys(principal)]);
-  const { filter, counts, trend } = results;
+  const [locations, surveys, devices] = await Promise.all([
+    listLocations(principal),
+    listSurveys(principal),
+    listFilterDevices(principal),
+  ]);
+  const { filter, counts, trend, previous } = results;
+  const vsPrevious = (text: string | null) => (text ? `${text} vs ${previous.from} to ${previous.to}` : null);
   const today = localDate(new Date(), REPORTING_TIME_ZONE);
   const preset = (days: number) => {
     const params = new URLSearchParams({ ...requested, from: addDays(today, -(days - 1)), to: today });
@@ -77,6 +90,20 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
             </option>
           ))}
         </select>
+        <select className="input" name="deviceId" defaultValue={filter.deviceId ?? ""} aria-label="Device">
+          <option value="">All devices</option>
+          {devices.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+              {d.revokedAt ? " (revoked)" : ""}
+            </option>
+          ))}
+        </select>
+        <select className="input" name="source" defaultValue={filter.source ?? ""} aria-label="Source">
+          <option value="">Kiosks and links</option>
+          <option value="KIOSK">Kiosks only</option>
+          <option value="PUBLIC_LINK">Public links only</option>
+        </select>
         <label className="check">
           From <input className="input date" type="date" name="from" defaultValue={filter.from} max={today} />
         </label>
@@ -96,7 +123,13 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
       ) : null}
 
       <div className="stats">
-        <StatTile label="Responses" value={String(counts.accepted)} n={counts.accepted} unit="respondents" />
+        <StatTile
+          label="Responses"
+          value={String(counts.accepted)}
+          n={counts.accepted}
+          unit="respondents"
+          change={vsPrevious(formatChange(change(counts.accepted, previous.responses), "responses"))}
+        />
         <StatTile
           label="CSAT (4 or 5 out of 5)"
           value={formatPercent(results.csat.value)}
@@ -104,6 +137,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
           unit="answers"
           smallSample={results.csat.smallSample}
           minSample={results.minSample}
+          change={vsPrevious(formatChange(change(results.csat.value, previous.csat.value), "points"))}
         />
         <StatTile
           label="NPS (−100 to +100)"
@@ -112,6 +146,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
           unit="answers"
           smallSample={results.nps.smallSample}
           minSample={results.minSample}
+          change={vsPrevious(formatChange(change(results.nps.value, previous.nps.value), "points"))}
         />
       </div>
       {counts.suspect + counts.overQuota > 0 ? (
@@ -191,6 +226,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
           </section>
 
           <h2 className="section-title">By question</h2>
+          <p className="muted small">Lowest-scoring questions first, so the weakest part of the service is at the top.</p>
           {results.questions.map((q) => (
             <section className="card" key={q.id}>
               <div className="question-head">

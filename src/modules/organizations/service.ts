@@ -36,6 +36,18 @@ export async function setFreeTextEnabled(principal: Principal, input: unknown): 
   await repo.setFreeTextEnabled(principal.organizationId, enabled);
 }
 
+// Below this many answers, figures and compared locations are flagged as small
+// samples (BR-27, BR-34). Default 30.
+export const MIN_SAMPLE_LIMITS = { min: 1, max: 1000 } as const;
+
+export async function setMinSampleSize(principal: Principal, input: unknown): Promise<void> {
+  requireAdmin(principal);
+  const { minSampleSize } = z
+    .object({ minSampleSize: z.coerce.number().int().min(MIN_SAMPLE_LIMITS.min).max(MIN_SAMPLE_LIMITS.max) })
+    .parse(input);
+  await repo.setMinSampleSize(principal.organizationId, minSampleSize);
+}
+
 // Ingestion plane: the organisation behind an authenticated device. A suspended
 // tenant's devices stop working (BR-19).
 export async function getActiveOrganization(organizationId: string): Promise<OrganizationRecord> {

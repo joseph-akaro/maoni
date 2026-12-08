@@ -1,11 +1,12 @@
 import Link from "next/link";
+import { change } from "@/modules/analytics/metrics";
 import { getResults } from "@/modules/analytics/service";
 import { listDevices } from "@/modules/devices/service";
 import { getCurrentOrganization } from "@/modules/organizations/service";
 import { listLocations } from "@/modules/locations/service";
 import { listSurveys } from "@/modules/surveys/service";
 import { loadPrincipal } from "./_lib/principal";
-import { formatNps, formatPercent, StatTile } from "./results/charts";
+import { formatChange, formatNps, formatPercent, StatTile } from "./results/charts";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,8 @@ export default async function DashboardPage() {
   // Devices that need a look (CLAUDE.md section 8): silent, or holding unsent responses.
   const silent = devices.filter((d) => d.health === "silent").length;
   const backlogged = devices.filter((d) => d.status === "paired" && d.queueDepth > 0).length;
+  const { previous } = results;
+  const vsPrevious = (text: string | null) => (text ? `${text} vs the previous 30 days` : null);
 
   return (
     <>
@@ -68,7 +71,13 @@ export default async function DashboardPage() {
 
       <h2 className="section-title">Last 30 days</h2>
       <div className="stats">
-        <StatTile label="Responses" value={String(results.counts.accepted)} n={results.counts.accepted} unit="respondents" />
+        <StatTile
+          label="Responses"
+          value={String(results.counts.accepted)}
+          n={results.counts.accepted}
+          unit="respondents"
+          change={vsPrevious(formatChange(change(results.counts.accepted, previous.responses), "responses"))}
+        />
         <StatTile
           label="CSAT"
           value={formatPercent(results.csat.value)}
@@ -76,6 +85,7 @@ export default async function DashboardPage() {
           unit="answers"
           smallSample={results.csat.smallSample}
           minSample={results.minSample}
+          change={vsPrevious(formatChange(change(results.csat.value, previous.csat.value), "points"))}
         />
         <StatTile
           label="NPS"
@@ -84,6 +94,7 @@ export default async function DashboardPage() {
           unit="answers"
           smallSample={results.nps.smallSample}
           minSample={results.minSample}
+          change={vsPrevious(formatChange(change(results.nps.value, previous.nps.value), "points"))}
         />
       </div>
       <p>

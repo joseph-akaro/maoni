@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { csat, distribution, nps } from "@/modules/analytics/metrics";
+import { change, csat, distribution, nps } from "@/modules/analytics/metrics";
 import { addDays, localDate, zonedMidnightUtc } from "@/modules/analytics/service";
 
 // Metric definitions (CLAUDE.md section 10) against hand-calculated examples.
@@ -51,5 +51,14 @@ describe("reporting dates", () => {
   it("gives the local calendar date of an instant", () => {
     expect(localDate(new Date("2026-12-01T22:30:00Z"), "Africa/Nairobi")).toBe("2026-12-02");
     expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+  });
+});
+
+describe("change against the previous period", () => {
+  it("is the plain difference, and empty when either side has no data", () => {
+    expect(change(62.5, 50)).toBe(12.5);
+    expect(change(-20, 10)).toBe(-30);
+    expect(change(null, 50)).toBeNull();
+    expect(change(40, null)).toBeNull();
   });
 });

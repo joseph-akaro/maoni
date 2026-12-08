@@ -160,6 +160,14 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     expect: { check: (result) => expect((result as { freeTextEnabled: boolean }).freeTextEnabled).toBe(false) },
   },
   {
+    name: "organizations.setMinSampleSize changes only A",
+    attack: async (p, v) => {
+      await organizations.setMinSampleSize(p, { minSampleSize: 5 });
+      return db.organization.findUniqueOrThrow({ where: { id: v.organizationId } });
+    },
+    expect: { check: (result) => expect((result as { minSampleSize: number }).minSampleSize).toBe(30) },
+  },
+  {
     name: "surveys.listSurveys returns none of B's surveys",
     attack: (p) => surveys.listSurveys(p),
     expect: {
@@ -282,6 +290,16 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
       ]);
     },
     expect: { check: (result) => (result as unknown[]).forEach(noResults) },
+  },
+  {
+    name: "analytics.getResults cannot filter by B's device",
+    attack: (p) => analytics.getResults(p, { deviceId: bDeviceId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "analytics.listFilterDevices returns none of B's devices",
+    attack: (p) => analytics.listFilterDevices(p),
+    expect: { check: (result) => expect((result as { id: string }[]).map((d) => d.id)).not.toContain(bDeviceId) },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",

@@ -1,6 +1,6 @@
 import "server-only";
 import { AppError } from "@/lib/errors";
-import { requireLocationAccess, type Principal } from "@/lib/tenancy";
+import { canAccessLocation, requireLocationAccess, type Principal } from "@/lib/tenancy";
 import { SCALE, type QuestionType } from "@/modules/surveys/types";
 import { csat, distribution, nps, SMALL_SAMPLE_DEFAULT, type DistributionRow, type Figure } from "./metrics";
 import * as repo from "./repository";
@@ -22,7 +22,17 @@ const WEEKLY_AFTER_DAYS = 62;
 
 export const SMILEY_LABELS = ["Very bad", "Bad", "Okay", "Good", "Very good"] as const;
 
-export type ResultsFilter = { surveyId: string | null; locationId: string | null; from: string; to: string };
+export type ResultsFilter = {
+  surveyId: string | null;
+  locationId: string | null;
+  deviceId: string | null;
+  source: "KIOSK" | "PUBLIC_LINK" | null;
+  from: string;
+  to: string;
+};
+
+// The same filter over the equally long period just before it (BR-30).
+export type PeriodSummary = { from: string; to: string; responses: number; csat: Figure; nps: Figure };
 
 export type TrendPoint = { period: string; responses: number; csat: Figure; nps: Figure };
 
@@ -46,50 +56,32 @@ export type Results = {
   counts: { accepted: number; suspect: number; overQuota: number };
   csat: Figure;
   nps: Figure;
+  previous: PeriodSummary;
   trend: { unit: "day" | "week"; points: TrendPoint[] };
   questions: QuestionResult[];
 };
 
 export async function getResults(principal: Principal, input: unknown, now: Date = new Date()): Promise<Results> {
-  const parsed = resultsFilterSchema.parse(input);
-  const to = parsed.to ?? localDate(now, REPORTING_TIME_ZONE);
-  const from = parsed.from ?? addDays(to, -(DEFAULT_RANGE_DAYS - 1));
-  if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) {
-    throw new AppError("VALIDATION_FAILED", `Choose a range of at most ${MAX_RANGE_DAYS} days`);
-  }
-  if (parsed.locationId) requireLocationAccess(principal, parsed.locationId);
-  const filter: ResultsFilter = { surveyId: parsed.surveyId ?? null, locationId: parsed.locationId ?? null, from, to };
+  const { filter, minSample } = await resolveFilter(principal, input, now);
+  const scope = scopeFor(principal, filter, filter.from, filter.to);
+  const length = daysBetween(filter.from, filter.to) + 1;
+  const previousTo = addDays(filter.from, -1);
+  const previousFrom = addDays(previousTo, -(length - 1));
+  const unit = length > WEEKLY_AFTER_DAYS ? "week" : "day";
 
-  const occurredFrom = zonedMidnightUtc(from, REPORTING_TIME_ZONE);
-  const occurredTo = zonedMidnightUtc(addDays(to, 1), REPORTING_TIME_ZONE);
-  const scope: repo.ResultsScope = {
-    organizationId: principal.organizationId,
-    surveyId: filter.surveyId,
-    locationIds: filter.locationId
-      ? [filter.locationId]
-      : principal.locationScope.kind === "all"
-        ? null
-        : principal.locationScope.locationIds,
-    occurredFrom: sqlTimestamp(occurredFrom),
-    occurredTo: sqlTimestamp(occurredTo),
-    receivedFrom: sqlTimestamp(new Date(occurredFrom.getTime() - CLOCK_AHEAD_MS)),
-    receivedTo: sqlTimestamp(new Date(occurredTo.getTime() + MAX_OCCURRED_AGE_MS)),
-  };
-  const unit = daysBetween(from, to) + 1 > WEEKLY_AFTER_DAYS ? "week" : "day";
-
-  const [statusCounts, answerCounts, answered, trendRows] = await Promise.all([
+  const [statusCounts, answerCounts, answered, trendRows, previousTotals] = await Promise.all([
     repo.countByStatus(scope),
     repo.countAnswers(scope),
     repo.countAnswered(scope),
     repo.trend(scope, unit, REPORTING_TIME_ZONE),
+    repo.totals(scopeFor(principal, filter, previousFrom, previousTo)),
   ]);
   const questions = await repo.findQuestions(
     principal.organizationId,
     answered.map((a) => a.questionId),
   );
 
-  const minSample = SMALL_SAMPLE_DEFAULT;
-  const sum = (key: keyof Omit<repo.TrendRow, "period">) => trendRows.reduce((total, row) => total + row[key], 0);
+  const sum = (key: keyof repo.ScoreCounts) => trendRows.reduce((total, row) => total + row[key], 0);
 
   return {
     filter,
@@ -102,9 +94,91 @@ export async function getResults(principal: Principal, input: unknown, now: Date
     },
     csat: csat({ satisfied: sum("csatSatisfied"), total: sum("csatTotal") }, minSample),
     nps: nps({ promoters: sum("npsPromoters"), detractors: sum("npsDetractors"), total: sum("npsTotal") }, minSample),
-    trend: { unit, points: fillPeriods(from, to, unit, trendRows, minSample) },
-    questions: questionResults(questions, answerCounts, answered, minSample),
+    previous: { from: previousFrom, to: previousTo, ...scores(previousTotals, minSample) },
+    trend: { unit, points: fillPeriods(filter.from, filter.to, unit, trendRows, minSample) },
+    questions: rankQuestions(questionResults(questions, answerCounts, answered, minSample)),
   };
+}
+
+// Devices a principal may filter by: those in locations they can see.
+export function listFilterDevices(principal: Principal) {
+  return repo.listDevices(principal.organizationId, scopedLocationIds(principal));
+}
+
+// Validates the filter and applies defaults and access checks. Shared by every
+// analytics view so they all filter the same way (BR-35).
+export async function resolveFilter(
+  principal: Principal,
+  input: unknown,
+  now: Date,
+): Promise<{ filter: ResultsFilter; minSample: number }> {
+  const parsed = resultsFilterSchema.parse(input);
+  const to = parsed.to ?? localDate(now, REPORTING_TIME_ZONE);
+  const from = parsed.from ?? addDays(to, -(DEFAULT_RANGE_DAYS - 1));
+  if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) {
+    throw new AppError("VALIDATION_FAILED", `Choose a range of at most ${MAX_RANGE_DAYS} days`);
+  }
+  if (parsed.locationId) requireLocationAccess(principal, parsed.locationId);
+  if (parsed.deviceId) {
+    const device = await repo.findDevice(principal.organizationId, parsed.deviceId);
+    // A device elsewhere, or in a location the member cannot see, looks the same as none.
+    if (!device || !canAccessLocation(principal, device.locationId)) throw new AppError("NOT_FOUND", "Device not found");
+  }
+  const minSample = (await repo.findMinSampleSize(principal.organizationId)) ?? SMALL_SAMPLE_DEFAULT;
+  return {
+    filter: {
+      surveyId: parsed.surveyId ?? null,
+      locationId: parsed.locationId ?? null,
+      deviceId: parsed.deviceId ?? null,
+      source: parsed.source ?? null,
+      from,
+      to,
+    },
+    minSample,
+  };
+}
+
+function scopedLocationIds(principal: Principal): readonly string[] | null {
+  return principal.locationScope.kind === "all" ? null : principal.locationScope.locationIds;
+}
+
+export function scopeFor(principal: Principal, filter: ResultsFilter, from: string, to: string): repo.ResultsScope {
+  const occurredFrom = zonedMidnightUtc(from, REPORTING_TIME_ZONE);
+  const occurredTo = zonedMidnightUtc(addDays(to, 1), REPORTING_TIME_ZONE);
+  return {
+    organizationId: principal.organizationId,
+    surveyId: filter.surveyId,
+    deviceId: filter.deviceId,
+    source: filter.source,
+    locationIds: filter.locationId ? [filter.locationId] : scopedLocationIds(principal),
+    occurredFrom: sqlTimestamp(occurredFrom),
+    occurredTo: sqlTimestamp(occurredTo),
+    receivedFrom: sqlTimestamp(new Date(occurredFrom.getTime() - CLOCK_AHEAD_MS)),
+    receivedTo: sqlTimestamp(new Date(occurredTo.getTime() + MAX_OCCURRED_AGE_MS)),
+  };
+}
+
+export function scores(counts: repo.ScoreCounts, minSample: number): { responses: number; csat: Figure; nps: Figure } {
+  return {
+    responses: counts.responses,
+    csat: csat({ satisfied: counts.csatSatisfied, total: counts.csatTotal }, minSample),
+    nps: nps({ promoters: counts.npsPromoters, detractors: counts.npsDetractors, total: counts.npsTotal }, minSample),
+  };
+}
+
+function isScaled(type: QuestionType): type is keyof typeof SCALE {
+  return type === "SMILEY" || type === "RATING" || type === "NPS";
+}
+
+// Lowest-scoring questions first (BR-32), compared on their average as a share of
+// the scale so 1-5 and 0-10 questions rank together. Unscored questions last.
+export function rankQuestions(questions: QuestionResult[]): QuestionResult[] {
+  const position = (q: QuestionResult) => {
+    if (q.average === null || !isScaled(q.type)) return Number.POSITIVE_INFINITY;
+    const { min, max } = SCALE[q.type];
+    return (q.average - min) / (max - min);
+  };
+  return [...questions].sort((a, b) => position(a) - position(b) || a.surveyName.localeCompare(b.surveyName));
 }
 
 function questionResults(
