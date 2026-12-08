@@ -75,6 +75,10 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
     const events = eventsIn(p.period);
     return events.length === 0 ? [] : [{ index, title: `${periodName(p.period)}: ${events.map((e) => e.label).join("; ")}` }];
   });
+  // The filter actually shown, so the file always matches the figures on the page.
+  const exportHref = `/dashboard/results/export?${new URLSearchParams(
+    Object.entries(filter).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  ).toString()}`;
   const unitHref = (u: TrendUnit) => `/dashboard/results?${new URLSearchParams({ ...requested, unit: u }).toString()}`;
 
   return (
@@ -129,6 +133,17 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
           change={vsPrevious(formatChange(change(results.nps.value, previous.nps.value), "points"))}
         />
       </div>
+      {counts.accepted + counts.overQuota > 0 ? (
+        <p className="small">
+          {/* A file download, so a plain link rather than client navigation. */}
+          <a href={exportHref} download>
+            Download these responses as CSV
+          </a>{" "}
+          <span className="muted">
+            (one row per response, held-aside responses left out, likely personal details in written answers hidden)
+          </span>
+        </p>
+      ) : null}
       {counts.suspect + counts.overQuota > 0 ? (
         <p className="muted small">
           Not counted in any figure: {counts.suspect} held aside as suspicious · {counts.overQuota} over the plan limit.

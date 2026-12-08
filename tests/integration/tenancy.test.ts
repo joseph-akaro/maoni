@@ -5,6 +5,7 @@ import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as analytics from "@/modules/analytics/service";
 import * as comparison from "@/modules/analytics/comparison";
+import * as csvExport from "@/modules/analytics/export";
 import * as times from "@/modules/analytics/times";
 import * as audit from "@/modules/audit/service";
 import type { DevicePrincipal } from "@/modules/devices/types";
@@ -309,6 +310,38 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
         expect(text).toContain("a Survey version 1 published");
         expect(text).not.toContain("B tablet");
         expect(text).not.toContain("b Survey");
+      },
+    },
+  },
+  {
+    name: "analytics.exportResponses contains none of B's responses",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      return { own, result: await csvExport.exportResponses(p, {}) };
+    },
+    expect: {
+      check: (outcome) => {
+        const { own, result } = outcome as { own: number; result: csvExport.ResponsesExport };
+        expect(result.rows).toBe(own);
+        expect(result.csv).not.toContain("b Main");
+        expect(result.csv).not.toContain("b Survey");
+      },
+    },
+  },
+  {
+    name: "analytics.exportResponses cannot filter by B's location, survey or device",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      await expectAppError(csvExport.exportResponses(p, { deviceId: bDeviceId }), "NOT_FOUND");
+      return Promise.all([
+        csvExport.exportResponses(p, { locationId: v.locationIds[0] }),
+        csvExport.exportResponses(p, { surveyId: v.surveyId }),
+      ]);
+    },
+    expect: {
+      check: (results) => {
+        for (const r of results as csvExport.ResponsesExport[]) expect(r.rows).toBe(0);
       },
     },
   },

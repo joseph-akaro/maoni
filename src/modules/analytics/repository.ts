@@ -250,3 +250,57 @@ export function listAddedDevices(
     orderBy: { createdAt: "asc" },
   });
 }
+
+// Accepted responses (over-quota included, held-aside excluded) with their answers,
+// for the CSV export. Takes at most `limit` rows.
+export function listResponsesForExport(scope: ResultsScope, limit: number, db: Db = getDb()) {
+  const at = (timestamp: string) => new Date(`${timestamp.replace(" ", "T")}Z`);
+  return db.response.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      status: "ACCEPTED",
+      occurredAt: { gte: at(scope.occurredFrom), lt: at(scope.occurredTo) },
+      receivedAt: { gte: at(scope.receivedFrom), lt: at(scope.receivedTo) },
+      ...(scope.surveyId ? { surveyId: scope.surveyId } : {}),
+      ...(scope.deviceId ? { deviceId: scope.deviceId } : {}),
+      ...(scope.source ? { source: scope.source } : {}),
+      ...(scope.locationIds ? { locationId: { in: [...scope.locationIds] } } : {}),
+    },
+    orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
+    take: limit,
+    select: {
+      id: true,
+      surveyVersionId: true,
+      source: true,
+      overQuota: true,
+      occurredAt: true,
+      receivedAt: true,
+      location: { select: { name: true } },
+      device: { select: { name: true } },
+      answers: { select: { questionId: true, numberValue: true, textValue: true, optionIds: true } },
+    },
+  });
+}
+
+export type ExportQuestion = QuestionMeta & { versionId: string };
+
+// Every question of the given versions, in survey, version and position order.
+export function listQuestionsForVersions(
+  organizationId: string,
+  versionIds: readonly string[],
+  db: Db = getDb(),
+): Promise<ExportQuestion[]> {
+  return db.question.findMany({
+    where: { organizationId, versionId: { in: [...versionIds] } },
+    orderBy: [{ version: { survey: { name: "asc" } } }, { version: { number: "asc" } }, { position: "asc" }],
+    select: {
+      id: true,
+      versionId: true,
+      type: true,
+      text: true,
+      position: true,
+      version: { select: { number: true, survey: { select: { id: true, name: true } } } },
+      options: { orderBy: { position: "asc" }, select: { id: true, label: true } },
+    },
+  });
+}

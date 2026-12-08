@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import { getComparison, rankLocations } from "@/modules/analytics/comparison";
+import { exportResponses } from "@/modules/analytics/export";
 import { getResults, listFilterDevices } from "@/modules/analytics/service";
 import { getTimesOfWeek } from "@/modules/analytics/times";
 import * as devices from "@/modules/devices/service";
@@ -416,3 +417,149 @@ describe("trend grouping and event markers (BR-31)", () => {
     await expect(getResults(T.admin, { ...range, unit: "year" }, NOW)).rejects.toThrow();
   });
 });
+
+// Minimal RFC 4180 reader for checking the export.
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  const body = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quoted) {
+      if (c === '"' && body[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (c === "\r" && body[i + 1] === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      i++;
+    } else cell += c;
+  }
+  return rows;
+}
+
+describe("CSV export (BR-11, NFR-08)", () => {
+  let textSurveyId: string;
+
+  // A survey with a written answer and a choice, answered once at location A on 4 Dec.
+  beforeAll(async () => {
+    const survey = await db.survey.create({
+      data: {
+        organizationId: T.organizationId,
+        name: "Comments",
+        status: "PUBLISHED",
+        versions: {
+          create: {
+            organizationId: T.organizationId,
+            number: 1,
+            publishedAt: new Date("2026-11-01T00:00:00Z"),
+            questions: {
+              create: [
+                { organizationId: T.organizationId, position: 0, type: "TEXT", text: "Anything else?" },
+                {
+                  organizationId: T.organizationId,
+                  position: 1,
+                  type: "SINGLE_CHOICE",
+                  text: "Which desk?",
+                  options: { create: [{ organizationId: T.organizationId, position: 0, label: "=Front" }] },
+                },
+              ],
+            },
+          },
+        },
+      },
+      include: { versions: { include: { questions: { include: { options: true } } } } },
+    });
+    textSurveyId = survey.id;
+    const version = survey.versions[0];
+    if (!version) throw new Error("no version");
+    const [text, choice] = version.questions.sort((a, b) => a.position - b.position);
+    if (!text || !choice) throw new Error("no questions");
+    const at = new Date("2026-12-04T07:00:00Z");
+    await db.response.create({
+      data: {
+        organizationId: T.organizationId,
+        surveyId: survey.id,
+        surveyVersionId: version.id,
+        locationId: T.locationIds[0] as string,
+        source: "PUBLIC_LINK",
+        idempotencyKey: randomUUID(),
+        occurredAt: at,
+        receivedAt: at,
+        answers: {
+          create: [
+            { organizationId: T.organizationId, questionId: text.id, textValue: "=HYPERLINK(\"x\") call 0712 345 678", piiFlag: true },
+            { organizationId: T.organizationId, questionId: choice.id, optionIds: [choice.options[0]?.id as string] },
+          ],
+        },
+      },
+    });
+  });
+
+  it("one row per accepted response, over-quota marked, held-aside left out", async () => {
+    const result = await exportResponses(T.admin, range, NOW);
+    const rows = parseCsv(result.csv);
+    expect(result.filename).toBe("sikia-responses-2026-12-01-to-2026-12-04.csv");
+    // 14 scored + 1 over quota + 1 comment = 16 rows; the suspect one is not exported.
+    expect(result.rows).toBe(16);
+    expect(rows).toHaveLength(17);
+    const header = rows[0] as string[];
+    const col = (name: string) => header.indexOf(name);
+    expect(header.slice(0, 9)).toEqual([
+      "Response ID",
+      "Survey",
+      "Version",
+      "Location",
+      "Device",
+      "Source",
+      "Answered at (Africa/Nairobi)",
+      "Received at (Africa/Nairobi)",
+      "Over plan limit",
+    ]);
+    expect(rows.slice(1).filter((r) => r[col("Over plan limit")] === "yes")).toHaveLength(1);
+    // The 22:30 UTC response on 30 Nov is first, in local time.
+    expect(rows[1]?.[col("Answered at (Africa/Nairobi)")]).toBe("2026-12-01 01:30:00");
+  });
+
+  it("neutralises formulas, masks likely personal details and writes choice labels", async () => {
+    const result = await exportResponses(T.admin, { ...range, surveyId: textSurveyId }, NOW);
+    const [header, row] = parseCsv(result.csv) as [string[], string[]];
+    expect(header.slice(9)).toEqual(["Comments v1: Anything else?", "Comments v1: Which desk?"]);
+    expect(row[col(header, "Source")]).toBe("Public link");
+    expect(row[9]).toBe("'=HYPERLINK(\"x\") call •••");
+    expect(row[10]).toBe("'=Front");
+    expect(result.csv).not.toContain("0712");
+  });
+
+  it("scores are numbers and each survey's questions get their own columns", async () => {
+    const result = await exportResponses(T.admin, { ...range, surveyId: npsSurvey.id }, NOW);
+    const [header, ...rows] = parseCsv(result.csv) as [string[], ...string[][]];
+    expect(header.slice(9)).toEqual(["NPS survey v1: Recommend us?", "NPS survey v1: What went well?"]);
+    expect(rows.map((r) => r[9])).toEqual(["10", "9", "8", "6", "3", "10"]);
+    expect(rows[0]?.[10]).toBe("a; b");
+    expect(result.csv).toContain(",10,"); // unquoted number
+  });
+
+  it("members export only their assigned locations and cannot ask for another", async () => {
+    const result = await exportResponses(T.member, range, NOW);
+    const [header, ...rows] = parseCsv(result.csv) as [string[], ...string[][]];
+    expect(new Set(rows.map((r) => r[col(header, "Location")]))).toEqual(new Set(["an Main"]));
+    await expect(exportResponses(T.member, { ...range, locationId: T.locationIds[1] }, NOW)).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "NOT_FOUND",
+    );
+  });
+});
+
+function col(header: string[], name: string): number {
+  return header.indexOf(name);
+}
