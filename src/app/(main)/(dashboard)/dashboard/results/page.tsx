@@ -3,7 +3,6 @@ import { z } from "zod";
 import { AppError } from "@/lib/errors";
 import { change } from "@/modules/analytics/metrics";
 import {
-  addDays,
   getResults,
   listFilterDevices,
   localDate,
@@ -12,23 +11,13 @@ import {
 } from "@/modules/analytics/service";
 import { listLocations } from "@/modules/locations/service";
 import { listSurveys } from "@/modules/surveys/service";
+import { FilterForm, readFilterParams } from "../_components/FilterForm";
 import { loadPrincipal } from "../_lib/principal";
 import { BarChart, DistributionBars, figureText, formatChange, formatNps, formatPercent, StatTile } from "./charts";
 
 export const dynamic = "force-dynamic";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
-
-const FILTER_KEYS = ["surveyId", "locationId", "deviceId", "source", "from", "to"] as const;
-
-function readFilter(params: Record<string, string | string[] | undefined>) {
-  const filter: Partial<Record<(typeof FILTER_KEYS)[number], string>> = {};
-  for (const key of FILTER_KEYS) {
-    const value = params[key];
-    if (typeof value === "string" && value !== "") filter[key] = value;
-  }
-  return filter;
-}
 
 function shortDate(date: string): string {
   const [, m, d] = date.split("-");
@@ -39,7 +28,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
   const loaded = await loadPrincipal();
   if ("blocked" in loaded) return loaded.blocked;
   const { principal } = loaded;
-  const requested = readFilter(await searchParams);
+  const requested = readFilterParams(await searchParams);
 
   let results: Results;
   let problem: string | null = null;
@@ -58,10 +47,6 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
   const { filter, counts, trend, previous } = results;
   const vsPrevious = (text: string | null) => (text ? `${text} vs ${previous.from} to ${previous.to}` : null);
   const today = localDate(new Date(), REPORTING_TIME_ZONE);
-  const preset = (days: number) => {
-    const params = new URLSearchParams({ ...requested, from: addDays(today, -(days - 1)), to: today });
-    return `/dashboard/results?${params.toString()}`;
-  };
   const periodLabel = (period: string) => (trend.unit === "day" ? shortDate(period) : `wk ${shortDate(period)}`);
   const periodName = (period: string) => (trend.unit === "day" ? period : `week of ${period}`);
 
@@ -73,49 +58,16 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
         {principal.locationScope.kind === "some" ? " Showing only the locations assigned to you." : ""}
       </p>
 
-      <form className="card filters" method="get">
-        <select className="input" name="surveyId" defaultValue={filter.surveyId ?? ""} aria-label="Survey">
-          <option value="">All surveys</option>
-          {surveys.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-        <select className="input" name="locationId" defaultValue={filter.locationId ?? ""} aria-label="Location">
-          <option value="">{principal.locationScope.kind === "all" ? "All locations" : "All my locations"}</option>
-          {locations.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.name}
-            </option>
-          ))}
-        </select>
-        <select className="input" name="deviceId" defaultValue={filter.deviceId ?? ""} aria-label="Device">
-          <option value="">All devices</option>
-          {devices.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name}
-              {d.revokedAt ? " (revoked)" : ""}
-            </option>
-          ))}
-        </select>
-        <select className="input" name="source" defaultValue={filter.source ?? ""} aria-label="Source">
-          <option value="">Kiosks and links</option>
-          <option value="KIOSK">Kiosks only</option>
-          <option value="PUBLIC_LINK">Public links only</option>
-        </select>
-        <label className="check">
-          From <input className="input date" type="date" name="from" defaultValue={filter.from} max={today} />
-        </label>
-        <label className="check">
-          To <input className="input date" type="date" name="to" defaultValue={filter.to} max={today} />
-        </label>
-        <button className="button">Apply</button>
-        <span className="small presets">
-          Last <Link href={preset(7)}>7</Link> · <Link href={preset(30)}>30</Link> · <Link href={preset(90)}>90</Link>{" "}
-          days
-        </span>
-      </form>
+      <FilterForm
+        path="/dashboard/results"
+        filter={filter}
+        requested={requested}
+        today={today}
+        allLocations={principal.locationScope.kind === "all"}
+        surveys={surveys}
+        locations={locations}
+        devices={devices}
+      />
       {problem ? (
         <p className="error" role="alert">
           {problem}. Showing the last 30 days instead.

@@ -13,6 +13,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           </Link>
           <Link href="/dashboard/results">Results</Link>
           <Link href="/dashboard/compare">Compare</Link>
+          <Link href="/dashboard/times">When</Link>
           <Link href="/dashboard/locations">Locations</Link>
           <Link href="/dashboard/surveys">Surveys</Link>
           <Link href="/dashboard/devices">Devices</Link>

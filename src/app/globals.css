@@ -96,3 +96,15 @@ details summary { cursor: pointer; color: var(--brand); }
 table.data td.num, table.data th.num { text-align: right; white-space: nowrap; }
 table.data tr.average td { background: #fafaf8; font-weight: 500; }
 .delta { color: #555; font-size: 0.85rem; white-space: nowrap; }
+
+/* Day and hour view: one hue, light to dark (sequential); blank means none */
+.heatmap-wrap { overflow-x: auto; }
+.heatmap { border-collapse: separate; border-spacing: 2px; }
+.heatmap th { font-weight: 500; font-size: 0.75rem; color: #555; padding: 0 4px; text-align: left; }
+.heatmap td { width: 22px; height: 22px; border-radius: 3px; background: #f1f1ee; }
+.heatmap td.shade-1, .heatmap-legend .shade-1 { background: #ffe8dc; }
+.heatmap td.shade-2, .heatmap-legend .shade-2 { background: #fdba8c; }
+.heatmap td.shade-3, .heatmap-legend .shade-3 { background: #f97316; }
+.heatmap td.shade-4, .heatmap-legend .shade-4 { background: #c2410c; }
+.heatmap td.shade-5, .heatmap-legend .shade-5 { background: #7c2d12; }
+.heatmap-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: middle; }

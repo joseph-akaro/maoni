@@ -197,3 +197,20 @@ export function listLocations(organizationId: string, locationIds: readonly stri
     orderBy: { name: "asc" },
   });
 }
+
+export type WeekHourCounts = ScoreCounts & { weekday: number; hour: number };
+
+// Accepted responses and score counts by local weekday (1 = Monday) and hour (BR-33).
+export function byWeekdayHour(scope: ResultsScope, timeZone: string, db: Db = getDb()): Promise<WeekHourCounts[]> {
+  return db.$queryRaw<WeekHourCounts[]>`
+    WITH local AS (
+      SELECT r.id, (r."occurredAt" AT TIME ZONE 'UTC') AT TIME ZONE ${timeZone} AS at
+      FROM "Response" r
+      WHERE ${where(scope, { acceptedOnly: true })}
+    )
+    SELECT extract(isodow FROM r.at)::int AS weekday, extract(hour FROM r.at)::int AS hour, ${SCORE_COLUMNS}
+    FROM local r
+    LEFT JOIN "Answer" a ON a."responseId" = r.id
+    LEFT JOIN "Question" q ON q.id = a."questionId"
+    GROUP BY 1, 2`;
+}

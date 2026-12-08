@@ -5,6 +5,7 @@ import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as analytics from "@/modules/analytics/service";
 import * as comparison from "@/modules/analytics/comparison";
+import * as times from "@/modules/analytics/times";
 import * as audit from "@/modules/audit/service";
 import type { DevicePrincipal } from "@/modules/devices/types";
 import * as devices from "@/modules/devices/service";
@@ -316,6 +317,16 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
         expect(result.organization.current.responses).toBe(own);
       },
     },
+  },
+  {
+    name: "analytics.getTimesOfWeek counts none of B's responses",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      const result = await times.getTimesOfWeek(p, {});
+      return { own, total: result.cells.reduce((sum, c) => sum + c.responses, 0) };
+    },
+    expect: { check: (outcome) => expect((outcome as { own: number; total: number }).total).toBe((outcome as { own: number }).own) },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",

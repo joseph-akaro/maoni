@@ -4,6 +4,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import { getComparison, rankLocations } from "@/modules/analytics/comparison";
 import { getResults, listFilterDevices } from "@/modules/analytics/service";
+import { getTimesOfWeek } from "@/modules/analytics/times";
 import * as devices from "@/modules/devices/service";
 import * as organizations from "@/modules/organizations/service";
 import * as surveys from "@/modules/surveys/service";
@@ -309,5 +310,49 @@ describe("location comparison (BR-27 to BR-29)", () => {
       ["B", 3],
       ["C", null],
     ]);
+  });
+});
+
+describe("day and hour view (BR-33)", () => {
+  // Local (UTC+3) times: 7 smileys on Wednesday 2 Dec at 11:00, one on Tuesday 1 Dec at 01:30,
+  // 6 NPS responses on Thursday 3 Dec at 13:00.
+  it("puts each response in its local weekday and hour, with every empty hour present", async () => {
+    const t = await getTimesOfWeek(T.admin, range, NOW);
+    expect(t.cells).toHaveLength(168);
+    const cell = (weekday: number, hour: number) => t.cells.find((c) => c.weekday === weekday && c.hour === hour);
+    expect(cell(3, 11)?.responses).toBe(7);
+    expect(cell(3, 11)?.csat.value).toBeCloseTo((4 / 7) * 100, 5);
+    expect(cell(2, 1)?.responses).toBe(1);
+    expect(cell(4, 13)?.responses).toBe(6);
+    expect(cell(4, 13)?.nps.value).toBeCloseTo(16.667, 2);
+    expect(t.cells.reduce((sum, c) => sum + c.responses, 0)).toBe(14); // suspect and over-quota excluded
+    expect(t.byWeekday.map((d) => d.responses)).toEqual([0, 1, 7, 6, 0, 0, 0]);
+    expect(t.byHour[11]?.responses).toBe(7);
+    expect(t.byHour[13]?.responses).toBe(6);
+  });
+
+  it("names no weakest time while every day and hour is a small sample", async () => {
+    const t = await getTimesOfWeek(T.admin, range, NOW);
+    expect(t.weakest).toEqual({ csat: { weekday: null, hour: null }, nps: { weekday: null, hour: null } });
+  });
+
+  it("names the weakest day and hour once samples are large enough", async () => {
+    await organizations.setMinSampleSize(T.admin, { minSampleSize: 5 });
+    try {
+      const t = await getTimesOfWeek(T.admin, range, NOW);
+      // Tuesday's single answer (CSAT 100%) is below 5, so Wednesday (4 of 7) is named.
+      expect(t.weakest.csat).toEqual({ weekday: 3, hour: 11 });
+      expect(t.weakest.nps).toEqual({ weekday: 4, hour: 13 });
+    } finally {
+      await organizations.setMinSampleSize(T.admin, { minSampleSize: 30 });
+    }
+  });
+
+  it("applies member scope: only location A's 5 Wednesday smileys", async () => {
+    const t = await getTimesOfWeek(T.member, range, NOW);
+    expect(t.cells.find((c) => c.weekday === 3 && c.hour === 11)?.responses).toBe(5);
+    await expect(getTimesOfWeek(T.member, { ...range, locationId: T.locationIds[1] }, NOW)).rejects.toSatisfy(
+      (e: unknown) => e instanceof AppError && e.code === "NOT_FOUND",
+    );
   });
 });
