@@ -75,10 +75,11 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
     const events = eventsIn(p.period);
     return events.length === 0 ? [] : [{ index, title: `${periodName(p.period)}: ${events.map((e) => e.label).join("; ")}` }];
   });
-  // The filter actually shown, so the file always matches the figures on the page.
-  const exportHref = `/dashboard/results/export?${new URLSearchParams(
+  // The filter actually shown, so linked views and the file match the figures on the page.
+  const filterQuery = new URLSearchParams(
     Object.entries(filter).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  ).toString()}`;
+  ).toString();
+  const exportHref = `/dashboard/results/export?${filterQuery}`;
   const unitHref = (u: TrendUnit) => `/dashboard/results?${new URLSearchParams({ ...requested, unit: u }).toString()}`;
 
   return (
@@ -146,7 +147,13 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
       ) : null}
       {counts.suspect + counts.overQuota > 0 ? (
         <p className="muted small">
-          Not counted in any figure: {counts.suspect} held aside as suspicious · {counts.overQuota} over the plan limit.
+          Not counted in any figure:{" "}
+          {principal.role === "ADMIN" && counts.suspect > 0 ? (
+            <Link href="/dashboard/held-aside">{counts.suspect} held aside as suspicious</Link>
+          ) : (
+            `${counts.suspect} held aside as suspicious`
+          )}{" "}
+          · {counts.overQuota} over the plan limit.
         </p>
       ) : null}
 
@@ -270,8 +277,11 @@ export default async function ResultsPage({ searchParams }: { searchParams: Sear
               </p>
               {q.type === "TEXT" ? (
                 <p className="muted">
-                  {q.answered} written {q.answered === 1 ? "answer" : "answers"}. Reading them, with personal details
-                  hidden, comes in a later release.
+                  {q.answered} written {q.answered === 1 ? "answer" : "answers"}.{" "}
+                  <Link href={`/dashboard/comments?${filterQuery}`}>
+                    Read them
+                  </Link>{" "}
+                  with personal details hidden.
                 </p>
               ) : (
                 <DistributionBars rows={q.rows} />

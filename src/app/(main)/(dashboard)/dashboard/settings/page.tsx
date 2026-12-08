@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { getCurrentOrganization, MIN_SAMPLE_LIMITS } from "@/modules/organizations/service";
 import { ActionForm } from "../_components/ActionForm";
 import { AdminOnly, loadPrincipal } from "../_lib/principal";
@@ -14,6 +15,14 @@ export default async function SettingsPage() {
   return (
     <>
       <h1>Settings</h1>
+      <div className="card">
+        <h2>Review</h2>
+        <p className="muted">
+          <Link href="/dashboard/held-aside">Held-aside responses</Link>: release or delete suspicious submissions.
+          <br />
+          <Link href="/dashboard/audit">Audit log</Link>: sensitive actions in your organisation.
+        </p>
+      </div>
       <div className="card">
         <h2>Free-text questions</h2>
         <p className="muted">

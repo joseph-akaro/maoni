@@ -208,6 +208,6 @@ function boundedOccurredAt(occurredAt: Date, now: Date): Date {
   return delta < -MAX_CLOCK_AHEAD_MS || delta > MAX_OCCURRED_AGE_MS ? now : occurredAt;
 }
 
-function monthStart(at: Date): Date {
+export function monthStart(at: Date): Date {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
 }

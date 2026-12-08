@@ -102,3 +102,56 @@ export async function incrementUsage(organizationId: string, periodStart: Date, 
     data: { completedResponses: { increment: 1 } },
   });
 }
+
+// --- Held-aside (suspect) responses (BR-13) -----------------------------------
+
+export function listSuspect(organizationId: string, limit: number, db: Db = getDb()) {
+  return db.response.findMany({
+    where: { organizationId, status: "SUSPECT" },
+    orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+    take: limit,
+    select: {
+      id: true,
+      source: true,
+      occurredAt: true,
+      receivedAt: true,
+      survey: { select: { name: true } },
+      location: { select: { name: true } },
+      device: { select: { name: true } },
+      answers: {
+        select: {
+          numberValue: true,
+          textValue: true,
+          piiFlag: true,
+          optionIds: true,
+          question: { select: { text: true, position: true, options: { select: { id: true, label: true } } } },
+        },
+      },
+    },
+  });
+}
+
+export function countSuspect(organizationId: string, db: Db = getDb()) {
+  return db.response.count({ where: { organizationId, status: "SUSPECT" } });
+}
+
+export function findSuspect(organizationId: string, responseId: string, db: Db = getDb()) {
+  return db.response.findFirst({
+    where: { organizationId, id: responseId, status: "SUSPECT" },
+    select: { id: true, receivedAt: true },
+  });
+}
+
+// Both return whether a held-aside response was changed, so a repeat does nothing.
+export async function markAccepted(organizationId: string, responseId: string, db: Db = getDb()): Promise<boolean> {
+  const { count } = await db.response.updateMany({
+    where: { organizationId, id: responseId, status: "SUSPECT" },
+    data: { status: "ACCEPTED" },
+  });
+  return count === 1;
+}
+
+export async function deleteSuspect(organizationId: string, responseId: string, db: Db = getDb()): Promise<boolean> {
+  const { count } = await db.response.deleteMany({ where: { organizationId, id: responseId, status: "SUSPECT" } });
+  return count === 1;
+}

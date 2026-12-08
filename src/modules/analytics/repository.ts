@@ -251,21 +251,26 @@ export function listAddedDevices(
   });
 }
 
+// The scope as a Prisma filter on accepted responses (over-quota included).
+function acceptedResponseWhere(scope: ResultsScope) {
+  const at = (timestamp: string) => new Date(`${timestamp.replace(" ", "T")}Z`);
+  return {
+    organizationId: scope.organizationId,
+    status: "ACCEPTED" as const,
+    occurredAt: { gte: at(scope.occurredFrom), lt: at(scope.occurredTo) },
+    receivedAt: { gte: at(scope.receivedFrom), lt: at(scope.receivedTo) },
+    ...(scope.surveyId ? { surveyId: scope.surveyId } : {}),
+    ...(scope.deviceId ? { deviceId: scope.deviceId } : {}),
+    ...(scope.source ? { source: scope.source } : {}),
+    ...(scope.locationIds ? { locationId: { in: [...scope.locationIds] } } : {}),
+  };
+}
+
 // Accepted responses (over-quota included, held-aside excluded) with their answers,
 // for the CSV export. Takes at most `limit` rows.
 export function listResponsesForExport(scope: ResultsScope, limit: number, db: Db = getDb()) {
-  const at = (timestamp: string) => new Date(`${timestamp.replace(" ", "T")}Z`);
   return db.response.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      status: "ACCEPTED",
-      occurredAt: { gte: at(scope.occurredFrom), lt: at(scope.occurredTo) },
-      receivedAt: { gte: at(scope.receivedFrom), lt: at(scope.receivedTo) },
-      ...(scope.surveyId ? { surveyId: scope.surveyId } : {}),
-      ...(scope.deviceId ? { deviceId: scope.deviceId } : {}),
-      ...(scope.source ? { source: scope.source } : {}),
-      ...(scope.locationIds ? { locationId: { in: [...scope.locationIds] } } : {}),
-    },
+    where: acceptedResponseWhere(scope),
     orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
     take: limit,
     select: {
@@ -302,5 +307,28 @@ export function listQuestionsForVersions(
       version: { select: { number: true, survey: { select: { id: true, name: true } } } },
       options: { orderBy: { position: "asc" }, select: { id: true, label: true } },
     },
+  });
+}
+
+// Written answers on accepted responses in the scope, newest first.
+export function listWrittenAnswers(scope: ResultsScope, limit: number, db: Db = getDb()) {
+  return db.answer.findMany({
+    where: { organizationId: scope.organizationId, textValue: { not: null }, response: acceptedResponseWhere(scope) },
+    orderBy: [{ response: { occurredAt: "desc" } }, { id: "desc" }],
+    take: limit,
+    select: {
+      id: true,
+      textValue: true,
+      piiFlag: true,
+      question: { select: { text: true, version: { select: { number: true, survey: { select: { name: true } } } } } },
+      response: { select: { occurredAt: true, location: { select: { name: true } } } },
+    },
+  });
+}
+
+export function findWrittenAnswer(organizationId: string, answerId: string, db: Db = getDb()) {
+  return db.answer.findFirst({
+    where: { organizationId, id: answerId, textValue: { not: null } },
+    select: { id: true, textValue: true, piiFlag: true, responseId: true },
   });
 }

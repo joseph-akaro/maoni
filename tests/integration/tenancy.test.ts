@@ -5,6 +5,7 @@ import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as analytics from "@/modules/analytics/service";
 import * as comparison from "@/modules/analytics/comparison";
+import * as comments from "@/modules/analytics/comments";
 import * as csvExport from "@/modules/analytics/export";
 import * as times from "@/modules/analytics/times";
 import * as audit from "@/modules/audit/service";
@@ -13,6 +14,7 @@ import * as devices from "@/modules/devices/service";
 import * as kiosk from "@/modules/kiosk/service";
 import * as locations from "@/modules/locations/service";
 import * as organizations from "@/modules/organizations/service";
+import * as review from "@/modules/responses/review";
 import * as responses from "@/modules/responses/service";
 import * as surveys from "@/modules/surveys/service";
 import { createTestDb } from "../helpers/db";
@@ -41,6 +43,29 @@ beforeAll(async () => {
   const { token } = await kiosk.pairDevice({ code });
   aDevice = await kiosk.authenticateDevice(`Bearer ${token}`);
 });
+
+// Gives B a response dated today with a flagged written answer (on its smiley
+// question; the shape is enough for these reads). Returns the response and answer ids.
+async function seedVictimText(victim: Tenant, status: "ACCEPTED" | "SUSPECT") {
+  const question = await db.question.findFirstOrThrow({ where: { organizationId: victim.organizationId } });
+  const response = await db.response.create({
+    data: {
+      organizationId: victim.organizationId,
+      surveyId: victim.surveyId,
+      surveyVersionId: question.versionId,
+      locationId: victim.locationIds[0] ?? "",
+      source: "KIOSK",
+      status,
+      idempotencyKey: randomUUID(),
+      occurredAt: new Date(),
+      answers: {
+        create: { organizationId: victim.organizationId, questionId: question.id, textValue: "B secret 0712 345 678", piiFlag: true },
+      },
+    },
+    include: { answers: true },
+  });
+  return { responseId: response.id, answerId: response.answers[0]?.id ?? "" };
+}
 
 // Gives B one accepted, scored response dated today, so results have something to leak.
 async function seedVictimResponse(victim: Tenant) {
@@ -344,6 +369,50 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
         for (const r of results as csvExport.ResponsesExport[]) expect(r.rows).toBe(0);
       },
     },
+  },
+  {
+    name: "comments.listWrittenAnswers shows none of B's written answers",
+    attack: async (p, v) => {
+      await seedVictimText(v, "ACCEPTED");
+      return comments.listWrittenAnswers(p, {});
+    },
+    expect: { check: (result) => expect((result as comments.WrittenAnswers).answers.map((a) => a.text).join()).not.toContain("B secret") },
+  },
+  {
+    name: "comments.revealAnswer cannot reveal B's answer",
+    attack: async (p, v) => comments.revealAnswer(p, { answerId: (await seedVictimText(v, "ACCEPTED")).answerId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "review.listHeldAside lists none of B's held-aside responses",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      return { responseId, result: await review.listHeldAside(p) };
+    },
+    expect: {
+      check: (outcome) => {
+        const { responseId, result } = outcome as { responseId: string; result: { responses: { id: string }[] } };
+        expect(result.responses.map((r) => r.id)).not.toContain(responseId);
+      },
+    },
+  },
+  {
+    name: "review.releaseHeldAside cannot release B's response, which stays held aside",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      await expectAppError(review.releaseHeldAside(p, { responseId }), "NOT_FOUND");
+      return db.response.findUniqueOrThrow({ where: { id: responseId } });
+    },
+    expect: { check: (result) => expect((result as { status: string }).status).toBe("SUSPECT") },
+  },
+  {
+    name: "review.deleteHeldAside cannot delete B's response",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      await expectAppError(review.deleteHeldAside(p, { responseId }), "NOT_FOUND");
+      return db.response.findUnique({ where: { id: responseId } });
+    },
+    expect: { check: (result) => expect(result).not.toBeNull() },
   },
   {
     name: "analytics.listFilterDevices returns none of B's devices",
