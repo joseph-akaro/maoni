@@ -4,12 +4,17 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as analytics from "@/modules/analytics/service";
+import * as comparison from "@/modules/analytics/comparison";
+import * as comments from "@/modules/analytics/comments";
+import * as csvExport from "@/modules/analytics/export";
+import * as times from "@/modules/analytics/times";
 import * as audit from "@/modules/audit/service";
 import type { DevicePrincipal } from "@/modules/devices/types";
 import * as devices from "@/modules/devices/service";
 import * as kiosk from "@/modules/kiosk/service";
 import * as locations from "@/modules/locations/service";
 import * as organizations from "@/modules/organizations/service";
+import * as review from "@/modules/responses/review";
 import * as responses from "@/modules/responses/service";
 import * as surveys from "@/modules/surveys/service";
 import { createTestDb } from "../helpers/db";
@@ -38,6 +43,29 @@ beforeAll(async () => {
   const { token } = await kiosk.pairDevice({ code });
   aDevice = await kiosk.authenticateDevice(`Bearer ${token}`);
 });
+
+// Gives B a response dated today with a flagged written answer (on its smiley
+// question; the shape is enough for these reads). Returns the response and answer ids.
+async function seedVictimText(victim: Tenant, status: "ACCEPTED" | "SUSPECT") {
+  const question = await db.question.findFirstOrThrow({ where: { organizationId: victim.organizationId } });
+  const response = await db.response.create({
+    data: {
+      organizationId: victim.organizationId,
+      surveyId: victim.surveyId,
+      surveyVersionId: question.versionId,
+      locationId: victim.locationIds[0] ?? "",
+      source: "KIOSK",
+      status,
+      idempotencyKey: randomUUID(),
+      occurredAt: new Date(),
+      answers: {
+        create: { organizationId: victim.organizationId, questionId: question.id, textValue: "B secret 0712 345 678", piiFlag: true },
+      },
+    },
+    include: { answers: true },
+  });
+  return { responseId: response.id, answerId: response.answers[0]?.id ?? "" };
+}
 
 // Gives B one accepted, scored response dated today, so results have something to leak.
 async function seedVictimResponse(victim: Tenant) {
@@ -158,6 +186,14 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
       return db.organization.findUniqueOrThrow({ where: { id: v.organizationId } });
     },
     expect: { check: (result) => expect((result as { freeTextEnabled: boolean }).freeTextEnabled).toBe(false) },
+  },
+  {
+    name: "organizations.setMinSampleSize changes only A",
+    attack: async (p, v) => {
+      await organizations.setMinSampleSize(p, { minSampleSize: 5 });
+      return db.organization.findUniqueOrThrow({ where: { id: v.organizationId } });
+    },
+    expect: { check: (result) => expect((result as { minSampleSize: number }).minSampleSize).toBe(30) },
   },
   {
     name: "surveys.listSurveys returns none of B's surveys",
@@ -282,6 +318,131 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
       ]);
     },
     expect: { check: (result) => (result as unknown[]).forEach(noResults) },
+  },
+  {
+    name: "analytics.getResults cannot filter by B's device",
+    attack: (p) => analytics.getResults(p, { deviceId: bDeviceId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "analytics.getResults marks none of B's survey publishes or devices on the trend",
+    attack: async (p) => (await analytics.getResults(p, {})).trend.events.map((e) => e.label),
+    expect: {
+      check: (labels) => {
+        const text = (labels as string[]).join("\n");
+        // A's own events are there (seeded today), B's are not.
+        expect(text).toContain("A tablet");
+        expect(text).toContain("a Survey version 1 published");
+        expect(text).not.toContain("B tablet");
+        expect(text).not.toContain("b Survey");
+      },
+    },
+  },
+  {
+    name: "analytics.exportResponses contains none of B's responses",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      return { own, result: await csvExport.exportResponses(p, {}) };
+    },
+    expect: {
+      check: (outcome) => {
+        const { own, result } = outcome as { own: number; result: csvExport.ResponsesExport };
+        expect(result.rows).toBe(own);
+        expect(result.csv).not.toContain("b Main");
+        expect(result.csv).not.toContain("b Survey");
+      },
+    },
+  },
+  {
+    name: "analytics.exportResponses cannot filter by B's location, survey or device",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      await expectAppError(csvExport.exportResponses(p, { deviceId: bDeviceId }), "NOT_FOUND");
+      return Promise.all([
+        csvExport.exportResponses(p, { locationId: v.locationIds[0] }),
+        csvExport.exportResponses(p, { surveyId: v.surveyId }),
+      ]);
+    },
+    expect: {
+      check: (results) => {
+        for (const r of results as csvExport.ResponsesExport[]) expect(r.rows).toBe(0);
+      },
+    },
+  },
+  {
+    name: "comments.listWrittenAnswers shows none of B's written answers",
+    attack: async (p, v) => {
+      await seedVictimText(v, "ACCEPTED");
+      return comments.listWrittenAnswers(p, {});
+    },
+    expect: { check: (result) => expect((result as comments.WrittenAnswers).answers.map((a) => a.text).join()).not.toContain("B secret") },
+  },
+  {
+    name: "comments.revealAnswer cannot reveal B's answer",
+    attack: async (p, v) => comments.revealAnswer(p, { answerId: (await seedVictimText(v, "ACCEPTED")).answerId }),
+    expect: { error: "NOT_FOUND" },
+  },
+  {
+    name: "review.listHeldAside lists none of B's held-aside responses",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      return { responseId, result: await review.listHeldAside(p) };
+    },
+    expect: {
+      check: (outcome) => {
+        const { responseId, result } = outcome as { responseId: string; result: { responses: { id: string }[] } };
+        expect(result.responses.map((r) => r.id)).not.toContain(responseId);
+      },
+    },
+  },
+  {
+    name: "review.releaseHeldAside cannot release B's response, which stays held aside",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      await expectAppError(review.releaseHeldAside(p, { responseId }), "NOT_FOUND");
+      return db.response.findUniqueOrThrow({ where: { id: responseId } });
+    },
+    expect: { check: (result) => expect((result as { status: string }).status).toBe("SUSPECT") },
+  },
+  {
+    name: "review.deleteHeldAside cannot delete B's response",
+    attack: async (p, v) => {
+      const { responseId } = await seedVictimText(v, "SUSPECT");
+      await expectAppError(review.deleteHeldAside(p, { responseId }), "NOT_FOUND");
+      return db.response.findUnique({ where: { id: responseId } });
+    },
+    expect: { check: (result) => expect(result).not.toBeNull() },
+  },
+  {
+    name: "analytics.listFilterDevices returns none of B's devices",
+    attack: (p) => analytics.listFilterDevices(p),
+    expect: { check: (result) => expect((result as { id: string }[]).map((d) => d.id)).not.toContain(bDeviceId) },
+  },
+  {
+    name: "analytics.getComparison lists none of B's locations and averages only A",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      return { own, result: await comparison.getComparison(p, {}) };
+    },
+    expect: {
+      check: (outcome, victim) => {
+        const { own, result } = outcome as { own: number; result: comparison.Comparison };
+        for (const id of victim.locationIds) expect(result.locations.map((l) => l.id)).not.toContain(id);
+        expect(result.organization.current.responses).toBe(own);
+      },
+    },
+  },
+  {
+    name: "analytics.getTimesOfWeek counts none of B's responses",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      const result = await times.getTimesOfWeek(p, {});
+      return { own, total: result.cells.reduce((sum, c) => sum + c.responses, 0) };
+    },
+    expect: { check: (outcome) => expect((outcome as { own: number; total: number }).total).toBe((outcome as { own: number }).own) },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",

@@ -8,6 +8,7 @@ const orgSelect = {
   plan: true,
   status: true,
   freeTextEnabled: true,
+  minSampleSize: true,
 } as const;
 
 // clerkOrgId lookups happen only at the authentication boundary and in the
@@ -81,4 +82,8 @@ export function listMembers(
 
 export async function setFreeTextEnabled(organizationId: string, enabled: boolean, db: Db = getDb()): Promise<void> {
   await db.organization.updateMany({ where: { id: organizationId }, data: { freeTextEnabled: enabled } });
+}
+
+export async function setMinSampleSize(organizationId: string, minSampleSize: number, db: Db = getDb()): Promise<void> {
+  await db.organization.updateMany({ where: { id: organizationId }, data: { minSampleSize } });
 }

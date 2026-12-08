@@ -53,3 +53,28 @@ Node on the dev machine: 24.19.0.
 ## Phasing decision for phase 1
 
 CLAUDE.md lists public links in phase 1; the BRD (which wins) defers "public survey links with QR codes and abuse controls" to phase 3 (section 5 and the roadmap). Public links, the `PublicLink` table and `/api/v1/public/*` are therefore deferred. `Response.source` already has `PUBLIC_LINK` so no response migration is needed later.
+
+# Re-check at the start of phase 2 (2026-12-08)
+
+Checked against the npm registry on 2026-12-08.
+
+| Package | Installed | Latest stable now | Decision |
+|---|---|---|---|
+| next / eslint-config-next | 16.4.6 | 16.5.1 | Kept; adopt in the monthly dependency window, not mid-phase |
+| @clerk/nextjs | 7.10.11 | 7.12.3 | Kept; same window |
+| vite | 8.4.1 | 8.4.2 | Kept; same window |
+| prisma / @prisma/client / @prisma/adapter-neon | 7.10.1 | 7.10.1 (`latest` tag still points at 8.0.0-rc.40) | Unchanged; keep pinning 7.10.1 |
+| @neondatabase/serverless, zod, vitest, eslint | 1.2.2, 4.6.7, 5.1.2, 10.16.0 | same | Unchanged |
+| typescript | 6.0.3 | 7.0.2 | Unchanged; TS 7 still not supported by typescript-eslint / eslint-config-next |
+
+## Phasing decision for phase 2
+
+The phase 1 gate in CLAUDE.md (a two-week pilot) has not run: nothing is deployed yet. The BRD says the first
+release is the end of phase 2, so the pilot runs on phase 2. Owner decided on 2026-12-08 to start phase 2 now;
+the pilot gate moves to the end of phase 2.
+
+## Schema additions in phase 2
+
+- `Organization.minSampleSize` (default 30): the admin-set small-sample minimum (BR-27, BR-34). Migration
+  `20261208000000_phase2_min_sample` is additive; **apply it before deploying this code**, since every
+  organisation lookup reads the column.

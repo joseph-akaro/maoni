@@ -4,7 +4,8 @@ import { requireAdmin, type Principal } from "@/lib/tenancy";
 import * as repo from "./repository";
 
 // Sensitive actions only (CLAUDE.md section 7): plan changes, tenant suspension,
-// branding disablement, device revocation, response deletion, masked-text reveals,
+// branding disablement, device revocation, response deletion and release of
+// held-aside responses (which makes them count and bill), masked-text reveals,
 // plus organisation lifecycle events from Clerk.
 export const AUDIT_ACTIONS = {
   ORGANIZATION_CREATED: "organization.created",
@@ -13,6 +14,7 @@ export const AUDIT_ACTIONS = {
   TENANT_SUSPENDED: "organization.suspended",
   BRANDING_DISABLED: "branding.disabled",
   DEVICE_REVOKED: "device.revoked",
+  RESPONSE_RELEASED: "response.released",
   RESPONSE_DELETED: "response.deleted",
   MASKED_TEXT_REVEALED: "answer.masked_text_revealed",
 } as const;
