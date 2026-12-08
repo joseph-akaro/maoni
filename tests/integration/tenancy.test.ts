@@ -4,6 +4,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
 import type { Principal } from "@/lib/tenancy";
 import * as analytics from "@/modules/analytics/service";
+import * as comparison from "@/modules/analytics/comparison";
 import * as audit from "@/modules/audit/service";
 import type { DevicePrincipal } from "@/modules/devices/types";
 import * as devices from "@/modules/devices/service";
@@ -300,6 +301,21 @@ const CROSS_TENANT_CASES: CrossTenantCase[] = [
     name: "analytics.listFilterDevices returns none of B's devices",
     attack: (p) => analytics.listFilterDevices(p),
     expect: { check: (result) => expect((result as { id: string }[]).map((d) => d.id)).not.toContain(bDeviceId) },
+  },
+  {
+    name: "analytics.getComparison lists none of B's locations and averages only A",
+    attack: async (p, v) => {
+      await seedVictimResponse(v);
+      const own = (await analytics.getResults(p, {})).counts.accepted;
+      return { own, result: await comparison.getComparison(p, {}) };
+    },
+    expect: {
+      check: (outcome, victim) => {
+        const { own, result } = outcome as { own: number; result: comparison.Comparison };
+        for (const id of victim.locationIds) expect(result.locations.map((l) => l.id)).not.toContain(id);
+        expect(result.organization.current.responses).toBe(own);
+      },
+    },
   },
   {
     name: "audit.listAuditLog returns none of B's entries",

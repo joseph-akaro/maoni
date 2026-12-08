@@ -156,3 +156,22 @@ export function DistributionBars({ rows }: { rows: DistributionRow[] }) {
 export function figureText(figure: Figure, kind: "csat" | "nps"): string {
   return kind === "csat" ? formatPercent(figure.value) : formatNps(figure.value);
 }
+
+// One horizontal bar on a fixed scale with zero marked, for comparing a score
+// across rows (NPS bars grow left of zero when negative).
+export function ScoreBar({ value, domain, title }: { value: number | null; domain: [number, number]; title: string }) {
+  const [min, max] = domain;
+  const at = (v: number) => ((v - min) / (max - min)) * 100;
+  const zero = at(Math.max(min, Math.min(max, 0)));
+  if (value === null) return <span className="score-bar empty" title={title} />;
+  const end = at(value);
+  return (
+    <span className="score-bar" title={title}>
+      {min < 0 ? <span className="score-bar-zero" style={{ left: `${zero}%` }} /> : null}
+      <span
+        className="score-bar-fill"
+        style={{ left: `${Math.min(zero, end)}%`, width: `${Math.max(Math.abs(end - zero), 0.8)}%` }}
+      />
+    </span>
+  );
+}

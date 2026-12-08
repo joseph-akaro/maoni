@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { AppError } from "@/lib/errors";
+import { getComparison, rankLocations } from "@/modules/analytics/comparison";
 import { getResults, listFilterDevices } from "@/modules/analytics/service";
 import * as devices from "@/modules/devices/service";
 import * as organizations from "@/modules/organizations/service";
@@ -246,5 +247,67 @@ describe("results for a member (assigned to location A only)", () => {
     const r = await getResults(unassigned, range, NOW);
     expect(r.counts).toEqual({ accepted: 0, suspect: 0, overQuota: 0 });
     expect(r.questions).toEqual([]);
+  });
+});
+
+describe("location comparison (BR-27 to BR-29)", () => {
+  const byName = (c: Awaited<ReturnType<typeof getComparison>>) => new Map(c.locations.map((l) => [l.name, l]));
+
+  it("ranks locations on CSAT with counts, previous period and the organisation average", async () => {
+    const c = await getComparison(T.admin, range, NOW);
+    expect(c.locations.map((l) => [l.name, l.rank])).toEqual([
+      ["an Main", 1], // CSAT 4 of 6 = 66.7%
+      ["an Branch", 2], // CSAT 1 of 2 = 50%
+    ]);
+    const main = byName(c).get("an Main");
+    // 5 smileys + the early 5 on 1 Dec + 6 NPS responses
+    expect(main?.current.responses).toBe(12);
+    expect(main?.current.csat.value).toBeCloseTo(66.667, 2);
+    expect(main?.current.csat).toMatchObject({ n: 6, smallSample: true });
+    expect(main?.current.nps.value).toBeCloseTo(16.667, 2);
+    // 27-30 Nov: one response at 23:30 local on 30 Nov, scoring 1
+    expect(main?.previous.responses).toBe(1);
+    expect(main?.previous.csat).toEqual({ value: 0, n: 1, smallSample: true });
+    const branch = byName(c).get("an Branch");
+    expect(branch?.current.csat).toEqual({ value: 50, n: 2, smallSample: true });
+    expect(branch?.previous.csat.value).toBeNull();
+    // Organisation: 5 of 8 smileys = 62.5%; NPS +16.7 from 6
+    expect(c.organization.current.csat).toEqual({ value: 62.5, n: 8, smallSample: true });
+    expect(c.organization.current.responses).toBe(14);
+    expect(c.previousPeriod).toEqual({ from: "2026-11-27", to: "2026-11-30" });
+  });
+
+  it("ranks on NPS when asked; a location with no NPS answers has no rank and goes last", async () => {
+    const c = await getComparison(T.admin, { ...range, rankBy: "nps" }, NOW);
+    expect(c.rankBy).toBe("nps");
+    expect(c.locations.map((l) => [l.name, l.rank])).toEqual([
+      ["an Main", 1],
+      ["an Branch", null],
+    ]);
+  });
+
+  it("ignores location and device filters, and rejects an unknown ranking", async () => {
+    const c = await getComparison(T.admin, { ...range, locationId: T.locationIds[1] }, NOW);
+    expect(c.locations).toHaveLength(2);
+    await expect(getComparison(T.admin, { ...range, rankBy: "volume" }, NOW)).rejects.toThrow();
+  });
+
+  it("a member sees only assigned locations, but the average covers the whole organisation", async () => {
+    const c = await getComparison(T.member, range, NOW);
+    expect(c.locations.map((l) => l.name)).toEqual(["an Main"]);
+    expect(c.organization.current.csat).toEqual({ value: 62.5, n: 8, smallSample: true });
+  });
+
+  it("orders ties by name and puts unranked locations last", () => {
+    const figure = (value: number | null) => ({ value, n: value === null ? 0 : 40, smallSample: value === null });
+    const scores = (v: number | null) => ({ responses: 1, csat: figure(v), nps: figure(null) });
+    const row = (name: string, v: number | null) => ({ id: name, name, current: scores(v), previous: scores(null) });
+    const ranked = rankLocations([row("C", null), row("B", 80), row("A", 80), row("D", 90)], "csat");
+    expect(ranked.map((r) => [r.name, r.rank])).toEqual([
+      ["D", 1],
+      ["A", 2],
+      ["B", 3],
+      ["C", null],
+    ]);
   });
 });

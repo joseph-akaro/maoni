@@ -178,3 +178,22 @@ export function listDevices(organizationId: string, locationIds: readonly string
     orderBy: { name: "asc" },
   });
 }
+
+export type LocationScoreCounts = ScoreCounts & { locationId: string };
+
+// Accepted responses and score counts per location, for comparisons (BR-27).
+export function totalsByLocation(scope: ResultsScope, db: Db = getDb()): Promise<LocationScoreCounts[]> {
+  return db.$queryRaw<LocationScoreCounts[]>`
+    SELECT r."locationId"::text AS "locationId", ${SCORE_COLUMNS}
+    ${SCORED_JOIN}
+    WHERE ${where(scope, { acceptedOnly: true })}
+    GROUP BY 1`;
+}
+
+export function listLocations(organizationId: string, locationIds: readonly string[] | null, db: Db = getDb()) {
+  return db.location.findMany({
+    where: { organizationId, ...(locationIds ? { id: { in: [...locationIds] } } : {}) },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+  });
+}

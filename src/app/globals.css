@@ -87,3 +87,12 @@ select.input { min-width: 160px; background: #fff; }
 table.data { border-collapse: collapse; margin-top: 8px; }
 table.data th, table.data td { padding: 6px 12px; border-top: 1px solid #eee; text-align: left; }
 details summary { cursor: pointer; color: var(--brand); }
+
+/* Location comparison */
+.score-bar { position: relative; display: inline-block; width: 120px; height: 12px; background: #f1f1ee; border-radius: 3px; vertical-align: middle; }
+.score-bar.empty { background: repeating-linear-gradient(45deg, #f1f1ee 0 4px, #fff 4px 8px); }
+.score-bar-fill { position: absolute; top: 0; bottom: 0; background: var(--brand); border-radius: 3px; }
+.score-bar-zero { position: absolute; top: -2px; bottom: -2px; width: 1px; background: #888; }
+table.data td.num, table.data th.num { text-align: right; white-space: nowrap; }
+table.data tr.average td { background: #fafaf8; font-weight: 500; }
+.delta { color: #555; font-size: 0.85rem; white-space: nowrap; }

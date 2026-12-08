@@ -12,6 +12,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
             <Wordmark />
           </Link>
           <Link href="/dashboard/results">Results</Link>
+          <Link href="/dashboard/compare">Compare</Link>
           <Link href="/dashboard/locations">Locations</Link>
           <Link href="/dashboard/surveys">Surveys</Link>
           <Link href="/dashboard/devices">Devices</Link>
